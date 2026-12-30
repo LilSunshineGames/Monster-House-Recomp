@@ -2589,10 +2589,10 @@ index b959871..7a22f15 100644
      }
 diff --git a/runtime/menu.cpp b/runtime/menu.cpp
 new file mode 100644
-index 0000000..859c9d2
+index 0000000..a502bb2
 --- /dev/null
 +++ b/runtime/menu.cpp
-@@ -0,0 +1,969 @@
+@@ -0,0 +1,986 @@
 +#include "menu.h"
 +#include "runtime.h"
 +#include "settings.h"
@@ -2901,6 +2901,23 @@ index 0000000..859c9d2
 +    if (g_wait_release) {
 +        if (q.buttons || (g_mouse && SDL_GetMouseState(nullptr, nullptr))) return;
 +        g_wait_release = false;
++    }
++    {   // A press the game is not ready for yet (weapon_busy)
++        static bool was = false, kept = false, held = false;
++        static uint32_t until = 0;
++        const bool y = q.buttons & PAD_Y, busy = weapon_is_busy();
++        if (busy) {
++            if (y && !was) kept = true;
++            if (y && was && !kept) held = true;   // down since before: that press has had its shot
++            q.buttons &= (uint16_t)~PAD_Y;
++        } else {
++            if (kept) until = SDL_GetTicks() + 80;
++            kept = false;
++            if (!y) held = false;
++            if (held) q.buttons &= (uint16_t)~PAD_Y;
++            if (SDL_GetTicks() < until) q.buttons |= PAD_Y;
++        }
++        was = y;
 +    }
 +    prompts_update();
 +    const bool both = free_aim() || strafe() == StrafeAll;
@@ -3704,10 +3721,10 @@ index b5f1019..9079e24 100644
  extern "C" uint32_t vm_translate(uint32_t ea, int write) {
 diff --git a/runtime/mouse_look.cpp b/runtime/mouse_look.cpp
 new file mode 100644
-index 0000000..c360ff9
+index 0000000..372f005
 --- /dev/null
 +++ b/runtime/mouse_look.cpp
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,47 @@
 +#include "mouse_look.h"
 +#include <atomic>
 +#include <chrono>
@@ -3743,6 +3760,9 @@ index 0000000..c360ff9
 +static std::atomic<Strafe> g_strafe{StrafeOff};
 +void strafe_set(Strafe s) { g_strafe = s; }
 +Strafe strafe() { return g_strafe; }
++static std::atomic<int64_t> g_busy{0};
++void weapon_busy() { g_busy = now_ms(); }
++bool weapon_is_busy() { return now_ms() - g_busy.load() < 100; }
 +bool player_turns() { return now_ms() - g_x.asked.load() < 100; }
 +void free_aim_push(float ahead, float right) { g_ahead = ahead; g_right = right; }
 +void free_aim_get_push(float* ahead, float* right) { *ahead = g_ahead; *right = g_right; }
@@ -3754,10 +3774,10 @@ index 0000000..c360ff9
 +}
 diff --git a/runtime/mouse_look.h b/runtime/mouse_look.h
 new file mode 100644
-index 0000000..b25ff05
+index 0000000..71de0b7
 --- /dev/null
 +++ b/runtime/mouse_look.h
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,33 @@
 +// The mouse as something to look round with: movement goes in on the frontend's thread and
 +// comes out on the guest's, where a game's own code turns its player and camera by it.
 +#pragma once
@@ -3778,6 +3798,10 @@ index 0000000..b25ff05
 +// player by the push the frontend gives it.
 +void free_aim_set(bool on);
 +bool free_aim();
++// The weapon on the Y button is not ready again and the game would ignore the button: said every
++// frame while it is so. A press is kept meanwhile, and given to the game when it can use it.
++void weapon_busy();
++bool weapon_is_busy();
 +// The game is turning its player now, so left and right may mean steps to the side.
 +bool player_turns();
 +// The push, from the player's own front: ahead and to the right, -1 to 1.

@@ -227,6 +227,9 @@ static const Sig kLockOn[] = {
     {0x00, 0x9421FFE8}, {0x08, 0x93A1000C}, {0x18, 0x83E3000C}, {0x1C, 0x7FE3FB78}, {0x50, 0x38E0007F}, {0x5C, 0x393F04DC}, {0x64, 0x60000020},
 };
 static constexpr uint32_t kLockAsked = 0x2BDC;   // from the function's start to where X comes back to
+// Whether that call is really the secondary weapon's: a slingshot, a camera or a balloon asks from
+// the very same place, just after saying so in the player's flags, which are still in r0.
+static bool lock_by_weapon(CPU* c) { return (c->r[0] & 0x20) != 0 && c->r[0] == LD32(LD32(c->r[3] + 0xC) + 0x518); }
 static bool locks_by_itself() {
     const std::string s = setting("auto_lock", "free");
     return s == "yes" || (s != "no" && !free_aim());
@@ -285,7 +288,12 @@ static void aim_mark(uint32_t cam) {
     if (u > 0.005f && u < 0.995f && v > 0.005f && v < 0.93f) free_aim_mark(u, v);
 }
 
-static void run_fire(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t)) {
+// Jenny's slingshot has a function of its own for letting go of the marble, which goes the same way.
+static const Sig kSling[] = {
+    {0x00, 0x9421FFC8}, {0x08, 0xDBE10030}, {0x60, 0x3C602803}, {0x68, 0x60633057}, {0x88, 0x38E00012}, {0xA0, 0x397D0234},
+};
+static bool g_let_go;           // it has gone, and she is not ready for the next yet
+static void run_fire(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t), bool sling) {
     const uint32_t st = LD32(c->r[3] + 0xC), m = st + 0x1C0;
     const V3 muzzle = load3(m + 0x30);
     bool valid = free_aim() && !locked_on() && g_hero_matrix && gx::g_frames_submitted.load() - g_target_frame < 10;
@@ -294,6 +302,7 @@ static void run_fire(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t)) {
         const V3 off = muzzle - load3(g_hero_matrix + 0x30);
         valid = dot(off, off) < 9;   // somebody else's gun is not aimed
         if (valid) to = unit(g_target - muzzle);
+        if (valid && sling) g_let_go = true;
     }
     input_pose("aim", &valid, &to.x, 3);
     if (!valid) { run(c, addr); return; }
@@ -303,7 +312,7 @@ static void run_fire(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t)) {
     store3(m, right);
     store3(m + 0x10, up);
     store3(m + 0x20, to);
-    store3(st + 0x250, to);
+    if (!sling) store3(st + 0x250, to);
     run(c, addr);
     for (int i = 0; i < 12; i++) ST32(m + 4 * i, was[i]);
 }
@@ -389,6 +398,12 @@ static void run_turn(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t)) {
     call_indirect(c, LD32(obj + 0x1B8));
     g_hero_matrix = c->r[3];
     g_hero = self;
+    // The game takes no notice of the button until the slingshot is down again; the frontend
+    // keeps a press made meanwhile. The flag that says so also drops out for a moment midway.
+    static int down = 0;
+    down = LD32(st + 0x518) & 0x20 ? 0 : down + 1;
+    if (down > 3 || !free_aim()) g_let_go = false;
+    if (g_let_go) weapon_busy();
     c->r[3] = self;
     c->lr = lr;
     run(c, addr);
@@ -514,8 +529,9 @@ static bool mh_logic_enter(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t)) {
     const uint32_t first = LD32(addr);
     if (first == kTurn[0].word && !g_turning && is_code(addr, kTurn)) { g_turn_frame = gx::g_frames_submitted.load(); run_turn(c, addr, run); return true; }
     if (first == kTilt[0].word && is_code(addr, kTilt)) { run_tilt(c, addr, run); return true; }
-    if (first == kFire[0].word && is_code(addr, kFire)) { run_fire(c, addr, run); return true; }
-    if (first == kLockOn[0].word && is_code(addr, kLockOn)) return c->lr - addr != kLockAsked && !locks_by_itself();
+    if (first == kFire[0].word && is_code(addr, kFire)) { run_fire(c, addr, run, false); return true; }
+    if (first == kSling[0].word && is_code(addr, kSling)) { run_fire(c, addr, run, true); return true; }
+    if (first == kLockOn[0].word && is_code(addr, kLockOn)) return (c->lr - addr != kLockAsked || lock_by_weapon(c)) && !locks_by_itself();
     if (first == kWalk[0].word && c->r[3] == g_hero && is_code(addr, kWalk)) {
         g_walking = (float)c->f[1].d;
         g_push[0] = g_push[1] = 0;
