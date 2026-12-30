@@ -292,8 +292,21 @@ static void aim_mark(uint32_t cam) {
 static const Sig kSling[] = {
     {0x00, 0x9421FFC8}, {0x08, 0xDBE10030}, {0x60, 0x3C602803}, {0x68, 0x60633057}, {0x88, 0x38E00012}, {0xA0, 0x397D0234},
 };
+// And Chowder's balloon has another.
+static const Sig kBalloon[] = {
+    {0x00, 0x9421FFC8}, {0x08, 0xDBE10030}, {0x74, 0x3C602803}, {0x7C, 0x60634055}, {0x9C, 0x38E00015}, {0xB4, 0x397C023C},
+};
 static bool g_let_go;           // it has gone, and she is not ready for the next yet
-static void run_fire(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t), bool sling) {
+// The way to throw something that falls so that it comes down on `off`: the lower of the two arcs,
+// or as far as it will go when that is out of reach.
+static V3 lob(const V3& off, float speed) {
+    const float g = 9.8f, d = sqrtf(off.x * off.x + off.z * off.z), v2 = speed * speed;
+    if (!(d > 0.1f) || !(speed > 1)) return unit(off);
+    const float reach = v2 * v2 - g * (g * d * d + 2 * off.y * v2);
+    const float slope = (v2 - (reach > 0 ? sqrtf(reach) : 0)) / (g * d);
+    return unit(V3{off.x, d * slope, off.z});
+}
+static void run_fire(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t), bool sling, bool falls = false) {
     const uint32_t st = LD32(c->r[3] + 0xC), m = st + 0x1C0;
     const V3 muzzle = load3(m + 0x30);
     bool valid = free_aim() && !locked_on() && g_hero_matrix && gx::g_frames_submitted.load() - g_target_frame < 10;
@@ -302,6 +315,7 @@ static void run_fire(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t), bool sl
         const V3 off = muzzle - load3(g_hero_matrix + 0x30);
         valid = dot(off, off) < 9;   // somebody else's gun is not aimed
         if (valid) to = unit(g_target - muzzle);
+        if (valid && falls) to = lob(g_target - muzzle, 10 * load3(LD32(st + 0xBC) + 0x68).x);   // in metres a second
         if (valid && sling) g_let_go = true;
     }
     input_pose("aim", &valid, &to.x, 3);
@@ -531,6 +545,7 @@ static bool mh_logic_enter(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t)) {
     if (first == kTilt[0].word && is_code(addr, kTilt)) { run_tilt(c, addr, run); return true; }
     if (first == kFire[0].word && is_code(addr, kFire)) { run_fire(c, addr, run, false); return true; }
     if (first == kSling[0].word && is_code(addr, kSling)) { run_fire(c, addr, run, true); return true; }
+    if (first == kBalloon[0].word && is_code(addr, kBalloon)) { run_fire(c, addr, run, true, true); return true; }
     if (first == kLockOn[0].word && is_code(addr, kLockOn)) return (c->lr - addr != kLockAsked || lock_by_weapon(c)) && !locks_by_itself();
     if (first == kWalk[0].word && c->r[3] == g_hero && is_code(addr, kWalk)) {
         g_walking = (float)c->f[1].d;
