@@ -1150,10 +1150,10 @@ index 1544926..dab99f3 100644
  // Called on the guest thread at the end of every submitted frame, with the count above: the
  // game's own per-frame work on its state, which is consistent there -- the guest is between
 diff --git a/runtime/gx/render_gl.cpp b/runtime/gx/render_gl.cpp
-index 1d4a413..623633c 100644
+index 1d4a413..ecc69ee 100644
 --- a/runtime/gx/render_gl.cpp
 +++ b/runtime/gx/render_gl.cpp
-@@ -2,13 +2,16 @@
+@@ -2,13 +2,17 @@
  //
  // One source serves desktop OpenGL 3.3 core and OpenGL ES 3.2; where the two profiles
  // differ, the difference is confined to the small block of helpers below.
@@ -1163,6 +1163,7 @@ index 1d4a413..623633c 100644
  #include "render_gl.h"
  #include "shadergen.h"
  #include "gl.h"
++#include <deque>
  #include <algorithm>
 +#include <atomic>
  #include <chrono>
@@ -1170,7 +1171,70 @@ index 1d4a413..623633c 100644
  #include <unordered_map>
  #include <unordered_set>
  
-@@ -944,7 +947,7 @@ static const char* kCopyFS = GCN_GLSL_VERSION R"(
+@@ -376,6 +380,62 @@ static std::unordered_map<ShaderKey, Program, ShaderKeyHash> g_programs;
+ // a filter changes nothing; at a higher internal scale it does not.)
+ struct GlTex { GLuint tex; uint32_t w, h, levels; bool efb; bool grab; bool depth; uint32_t last_used; uint64_t hash; };
+ static std::unordered_map<uint32_t, GlTex> g_textures;
++
++// Pictures in place of the game's (render_set_paint).
++struct Repaint {
++    uint64_t hash;
++    std::atomic<uint32_t> drawn{0};    // when, in milliseconds; 0 never
++    std::vector<uint32_t> own;         // the game's texels, from when it was last uploaded
++    uint32_t w = 0, h = 0, serial = 0;
++    GLuint tex = 0;                    // 0: the game's own is drawn
++};
++static PaintHook g_paint;
++static std::deque<Repaint>& repaints() { static std::deque<Repaint> all; return all; }   // filled by static initializers
++static std::atomic<uint32_t> g_paint_serial{1};
++static GLuint g_paint_sampler;
++static uint32_t paint_ms() {
++    return (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() | 1;
++}
++void render_set_paint(PaintHook paint, std::vector<uint64_t> hashes) {
++    g_paint = paint;
++    for (uint64_t h : hashes) repaints().emplace_back().hash = h;
++}
++void render_repaint() { g_paint_serial++; }
++uint32_t render_drawn_ago(uint64_t hash) {
++    for (const Repaint& r : repaints())
++        if (r.hash == hash) { const uint32_t at = r.drawn; return at ? paint_ms() - at : ~0u; }
++    return ~0u;
++}
++static Repaint* repaint_of(uint64_t hash) {
++    if (hash)
++        for (Repaint& r : repaints())
++            if (r.hash == hash) return &r;
++    return nullptr;
++}
++// What to bind for one of them, brought up to date. The bound unit's texture may change.
++static GLuint repainted(Repaint& r) {
++    r.drawn = paint_ms();
++    const uint32_t serial = g_paint_serial;
++    if (r.serial == serial) return r.tex;
++    r.serial = serial;
++    const Painted p = g_paint(r.hash, r.w, r.h, r.own);
++    if (p.px.empty()) {
++        if (r.tex) glDeleteTextures(1, &r.tex);
++        return r.tex = 0;
++    }
++    if (!r.tex) glGenTextures(1, &r.tex);
++    glBindTexture(GL_TEXTURE_2D, r.tex);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)p.w, (GLsizei)p.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, p.px.data());
++    glGenerateMipmap(GL_TEXTURE_2D);
++    if (!g_paint_sampler) {
++        glGenSamplers(1, &g_paint_sampler);
++        glSamplerParameteri(g_paint_sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glSamplerParameteri(g_paint_sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        glSamplerParameteri(g_paint_sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++        glSamplerParameteri(g_paint_sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
++    }
++    return r.tex;
++}
+ // Frames counted here rather than reusing the GX frame counter, so eviction works the
+ // same for any frontend. Textures the game stops using are released: a race streams
+ // them continuously, and without this both the GL objects and the decoded copies grow
+@@ -944,7 +1004,7 @@ static const char* kCopyFS = GCN_GLSL_VERSION R"(
  in vec2 v_uv;
  uniform sampler2D u_src;
  uniform sampler2D u_depth;
@@ -1179,7 +1243,7 @@ index 1d4a413..623633c 100644
  out vec4 o;
  void main() {
      vec2 uv = vec2(v_uv.x, 1.0 - v_uv.y);
-@@ -969,6 +972,13 @@ void main() {
+@@ -969,6 +1029,13 @@ void main() {
          if (dfmt == 11) c = vec4(c.g, c.r, c.b, c.a);
          else if (dfmt == 12) c = vec4(c.r, c.b, c.g, c.a);
      }
@@ -1193,7 +1257,49 @@ index 1d4a413..623633c 100644
      int fmt = u_mode & 15;
      bool intensity = (u_mode & 16) != 0;
      if (intensity) {
-@@ -2651,7 +2661,7 @@ static void do_efb_copy(const EfbCopyCmd& c) {
+@@ -1312,6 +1379,7 @@ static void upload_texture(const TexData& t, bool from_pbo = false, size_t pbo_o
+     g.levels = (uint32_t)t.levels.size();
+     g.last_used = g_render_frame;
+     g_textures[t.id] = g;
++    if (Repaint* r = repaint_of(t.hash)) { r->own = t.levels[0]; r->w = t.width; r->h = t.height; r->serial = 0; }
+     // GCN_TEXDUMP=<dir> writes every texture's top level as <dir>/tex_<id>.png, alpha
+     // forced opaque, so a decoded texture can be looked at apart from the draw using it.
+     static const char* dump = getenv("GCN_TEXDUMP");
+@@ -2326,6 +2394,8 @@ static void apply_state(const PixelState& st, int prim) {
+         const bool sub = screen_uv && st.tex_is_efb[m] && id && is_eye_screen_tex(id);
+         GLuint sampler = 0;
+         const GlTex* gt = nullptr;
++        GLuint instead = 0;
++        Repaint* rp = nullptr;
+         if (sub) {
+             const EyeGrab& g = eye_grab_for(id);
+             tsz[m * 2] = (float)g.w;
+@@ -2342,18 +2412,22 @@ static void apply_state(const PixelState& st, int prim) {
+                 const uint32_t mode0 = gt->depth ? bp[base] & ~0xF0u : bp[base];  // see GlTex::depth
+                 sampler = get_sampler(mode0, bp[base + 4], gt->efb ? 1 : gt->levels);
+                 if (gt->depth) texsnap |= 1u << m;
++                if ((rp = repaint_of(gt->hash))) {
++                    glActiveTexture(GL_TEXTURE0 + m);
++                    if ((instead = repainted(*rp))) sampler = g_paint_sampler;
++                }
+             } else {
+                 id = 0;
+             }
+         }
+-        const bool tex_held = g_applied.valid && g_applied.tex_id[m] == id && g_applied.tex_sub[m] == sub;
++        const bool tex_held = !rp && g_applied.valid && g_applied.tex_id[m] == id && g_applied.tex_sub[m] == sub;
+         const bool samp_held = g_applied.valid && g_applied.sampler[m] == sampler;
+         if (tex_held && samp_held) continue;
+         glActiveTexture(GL_TEXTURE0 + m);
+         if (!tex_held) {
+             g_astat.texbind++;
+             if (sub) glBindTexture(GL_TEXTURE_2D, eye_grab_for(id).tex);
+-            else glBindTexture(GL_TEXTURE_2D, gt ? gt->tex : 0);
++            else glBindTexture(GL_TEXTURE_2D, instead ? instead : gt ? gt->tex : 0);
+             g_applied.tex_id[m] = id;
+             g_applied.tex_sub[m] = sub;
+         }
+@@ -2651,7 +2725,7 @@ static void do_efb_copy(const EfbCopyCmd& c) {
          float rect[4] = {(float)c.src_x / EFB_W, (float)c.src_y / EFB_H,
                           (float)(c.src_x + c.src_w) / EFB_W, (float)(c.src_y + c.src_h) / EFB_H};
          glUniform4fv(g_copy_u_rect, 1, rect);
@@ -1202,7 +1308,7 @@ index 1d4a413..623633c 100644
          glBindVertexArray(g_copy_vao);
          glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
          if (c.writeback) copy_writeback(c);
-@@ -2742,7 +2752,10 @@ static GLuint g_output_fbo = 0;
+@@ -2742,7 +2816,10 @@ static GLuint g_output_fbo = 0;
  // far more often than this game renders).
  // Blit a rect of a texture laid out like the EFB (guest row r at GL row h - 1 - r) to the
  // output, letterboxed to 4:3.
@@ -1213,7 +1319,7 @@ index 1d4a413..623633c 100644
  static void blit_to_output(const EfbCopyCmd& c, GLuint src_tex) {
      blit_rect_to_output(src_tex, EFB_W, EFB_H, c.src_x, c.src_y, c.src_w, c.src_h);
  }
-@@ -2760,9 +2773,13 @@ static void blit_rect_to_output(GLuint src_tex, uint32_t tex_w, uint32_t tex_h,
+@@ -2760,9 +2837,13 @@ static void blit_rect_to_output(GLuint src_tex, uint32_t tex_w, uint32_t tex_h,
      glClear(GL_COLOR_BUFFER_BIT);
      // Letterbox to 4:3
      int w = g_win_w, h = g_win_h;
@@ -1229,7 +1335,7 @@ index 1d4a413..623633c 100644
      glUseProgram(g_blit_prog);
      glActiveTexture(GL_TEXTURE0);
      glBindTexture(GL_TEXTURE_2D, src_tex);
-@@ -2858,7 +2875,60 @@ static Xfb* xfb_write(const EfbCopyCmd& c) {
+@@ -2858,7 +2939,60 @@ static Xfb* xfb_write(const EfbCopyCmd& c) {
      return &x;
  }
  
@@ -1291,7 +1397,7 @@ index 1d4a413..623633c 100644
      // A copy that is part of a frame: into the XFB, and nothing to show unless it was the
      // last part.
      Xfb* xfb = nullptr;
-@@ -2895,6 +2965,7 @@ static void present(const EfbCopyCmd& c) {
+@@ -2895,6 +3029,7 @@ static void present(const EfbCopyCmd& c) {
  
  void render_set_output_fbo(unsigned fbo) { g_output_fbo = (GLuint)fbo; }
  uint32_t present_count() { return g_present_count; }
@@ -1299,7 +1405,7 @@ index 1d4a413..623633c 100644
  
  
  // Executes a batch. Returns true if it contained a Present.
-@@ -4570,7 +4641,179 @@ static void panel_hide(const Batch& b) {
+@@ -4570,7 +4705,179 @@ static void panel_hide(const Batch& b) {
      }
  }
  
@@ -1480,10 +1586,10 @@ index 1d4a413..623633c 100644
      panel_hide(b);
      return execute_batch(b, true);
 diff --git a/runtime/gx/render_gl.h b/runtime/gx/render_gl.h
-index c9ceaf3..92f62f3 100644
+index c9ceaf3..80838ff 100644
 --- a/runtime/gx/render_gl.h
 +++ b/runtime/gx/render_gl.h
-@@ -58,7 +58,21 @@ void render_set_output_fbo(unsigned fbo);
+@@ -58,7 +58,31 @@ void render_set_output_fbo(unsigned fbo);
  
  bool render_execute(Batch& b);
  
@@ -1498,6 +1604,16 @@ index c9ceaf3..92f62f3 100644
 +// The picture's rectangle in the window, and how many of the 480 lines it shows.
 +void render_picture_rect(float r[4]);
 +uint32_t render_picture_lines();
++// Pictures of a game project's own in place of the game's: `paint` is given a texture by its
++// content hash (TexData::hash) with the game's texels, and returns what to draw instead, of
++// any size, or an empty picture for the game's own. It is asked again after a repaint, and only
++// for the hashes given here. All on the renderer's thread, but for the repaint and the question
++// of how long ago, in milliseconds, one of them was last drawn.
++struct Painted { uint32_t w = 0, h = 0; std::vector<uint32_t> px; };   // RGBA8, row 0 = top
++using PaintHook = Painted (*)(uint64_t hash, uint32_t w, uint32_t h, const std::vector<uint32_t>& px);
++void render_set_paint(PaintHook paint, std::vector<uint64_t> hashes);
++void render_repaint();
++uint32_t render_drawn_ago(uint64_t hash);
 +uint32_t hud_frames();   // how many frames running that layer has been drawn
 +
  // Frames presented so far, for tracing what a display frame is actually showing.
@@ -1506,15 +1622,18 @@ index c9ceaf3..92f62f3 100644
  
  
 diff --git a/runtime/gx/render_stub.cpp b/runtime/gx/render_stub.cpp
-index 6b13afb..a5b6723 100644
+index 6b13afb..8d84dd7 100644
 --- a/runtime/gx/render_stub.cpp
 +++ b/runtime/gx/render_stub.cpp
-@@ -13,6 +13,10 @@ bool render_first_person() { return false; }
+@@ -13,6 +13,13 @@ bool render_first_person() { return false; }
  void render_set_frame_hook(FrameHook) {}
  void render_set_world_pitch_hook(WorldPitchHook) {}
  void render_set_shader_keys(const void*, size_t) {}
 +void render_set_hud_key(float, float) {}
 +uint32_t hud_frames() { return 0; }
++void render_set_paint(PaintHook, std::vector<uint64_t>) {}
++void render_repaint() {}
++uint32_t render_drawn_ago(uint64_t) { return ~0u; }
 +void render_set_probe(float, float) {}
 +float render_probe() { return -1; }
  void render_set_push_out(float) {}
@@ -2390,10 +2509,10 @@ index b959871..78e696a 100644
      }
 diff --git a/runtime/menu.cpp b/runtime/menu.cpp
 new file mode 100644
-index 0000000..717bdbf
+index 0000000..755315e
 --- /dev/null
 +++ b/runtime/menu.cpp
-@@ -0,0 +1,863 @@
+@@ -0,0 +1,925 @@
 +#include "menu.h"
 +#include "runtime.h"
 +#include "settings.h"
@@ -2405,6 +2524,7 @@ index 0000000..717bdbf
 +#include <algorithm>
 +#include <cmath>
 +#include <cstdlib>
++#include <cstring>
 +#include <vector>
 +
 +void audio_set_volume(int percent);
@@ -2561,6 +2681,37 @@ index 0000000..717bdbf
 +    g_rumble = setting_on("rumble", true);
 +}
 +
++// ---- The icons ----
++// Whether the keyboard and mouse or a controller was used last, which is what the game's button
++// icons show unless the setting says which.
++static bool g_keys_last = true, g_seen_pad;
++static std::string key_label(SDL_Scancode s) {
++    const SDL_Keycode code = SDL_GetKeyFromScancode(s);   // as the user's keyboard has it
++    std::string n = code ? SDL_GetKeyName(code) : "";
++    if (n.empty()) n = SDL_GetScancodeName(s);
++    for (const char* side : {"Left ", "Right ", "Keypad "})
++        if (n.rfind(side, 0) == 0) n = n.substr(strlen(side));
++    static const char* const kShort[][2] = {{"Return", "Enter"}, {"Escape", "Esc"}, {"Backspace", "Back"}, {"CapsLock", "Caps"},
++                                            {"PageUp", "PgUp"}, {"PageDown", "PgDn"}, {"Delete", "Del"}, {"Insert", "Ins"}};
++    for (auto& k : kShort)
++        if (n == k[0]) n = k[1];
++    for (unsigned char c : n)
++        if (c < 32 || c > 126) return SDL_GetScancodeName(s);   // not in the font: its place on a US one
++    return n;
++}
++static void prompts_update() {
++    const std::string which = setting("prompts", "auto");
++    Prompts p;
++    p.keys = which == "keys" || (which != "pad" && g_keys_last);
++    p.look = g_mouse;
++    static_assert(kActionCount == 20);
++    for (int i = 0; i < kActionCount; i++) p.key[i] = key_label(g_key[i]);
++    for (int b = 2; b >= 0; b--)
++        for (int i = 0; i < kPadActions && g_mouse; i++)
++            if (g_mouse_button[b] == kActions[i].value) p.mouse[i] = b;
++    prompts_set(p, gx::render_repaint);
++}
++
 +static uint8_t stick_byte(float v) { return (uint8_t)std::clamp(128 + (int)(v * 100.0f), 0, 255); }
 +
 +void read_controls(PadState& p, SDL_GameController* ctrl) {
@@ -2572,12 +2723,15 @@ index 0000000..717bdbf
 +    if (g_open) return;
 +
 +    PadState q = p;
++    if ((ctrl != nullptr) != g_seen_pad) { g_seen_pad = ctrl != nullptr; g_keys_last = !g_seen_pad; }
 +    const uint8_t* k = SDL_GetKeyboardState(nullptr);
 +    const bool alt = k[SDL_SCANCODE_LALT] || k[SDL_SCANCODE_RALT];
 +    int sx = 0, sy = 0, cx = 0, cy = 0;
 +    for (int i = 0; i < kActionCount; i++) {
 +        const Action& a = kActions[i];
 +        bool down = k[g_key[i]] && !(alt && g_key[i] == SDL_SCANCODE_RETURN);
++        if (down) g_keys_last = true;
++        else if (ctrl && i < kPadActions && source_down(ctrl, pad_source(i, ctrl))) g_keys_last = false;
 +        if (ctrl && i < kPadActions) {
 +            const int s = pad_source(i, ctrl);
 +            // A trigger on L or R keeps its travel, and clicks at the end of it.
@@ -2608,6 +2762,7 @@ index 0000000..717bdbf
 +        static const int kButton[3] = {SDL_BUTTON_LEFT, SDL_BUTTON_RIGHT, SDL_BUTTON_MIDDLE};
 +        for (int i = 0; i < 3; i++) {
 +            if (!(held & SDL_BUTTON(kButton[i]))) continue;
++            g_keys_last = true;
 +            q.buttons |= g_mouse_button[i];
 +            if (g_mouse_button[i] == PAD_L) q.trig_l = 255;
 +            if (g_mouse_button[i] == PAD_R) q.trig_r = 255;
@@ -2619,6 +2774,7 @@ index 0000000..717bdbf
 +        auto ax = [&](SDL_GameControllerAxis a) { return SDL_GameControllerGetAxis(ctrl, a) / 32767.0f; };
 +        const float lx = ax(SDL_CONTROLLER_AXIS_LEFTX), ly = -ax(SDL_CONTROLLER_AXIS_LEFTY);
 +        const float rx = ax(SDL_CONTROLLER_AXIS_RIGHTX), ry = -ax(SDL_CONTROLLER_AXIS_RIGHTY);
++        if (std::max(std::max(fabsf(lx), fabsf(ly)), std::max(fabsf(rx), fabsf(ry))) > 0.4f) g_keys_last = false;
 +        if (fabsf(lx) > g_dead_move || fabsf(ly) > g_dead_move) { fx = lx; fy = ly; move = by_stick = true; }
 +        if (fabsf(rx) > g_dead_aim || fabsf(ry) > g_dead_aim) { gx = rx; gy = ry; aim = true; }
 +        auto b = [&](SDL_GameControllerButton n) { return SDL_GameControllerGetButton(ctrl, n); };
@@ -2631,8 +2787,28 @@ index 0000000..717bdbf
 +        if (q.buttons || (g_mouse && SDL_GetMouseState(nullptr, nullptr))) return;
 +        g_wait_release = false;
 +    }
++    prompts_update();
 +    const bool both = free_aim() || strafe() == StrafeAll;
-+    if (!player_turns()) {
++    const bool spin = g_wants_spin && g_wants_spin();
++    if (spin && !by_stick) {
++        // Tapping two of the keys is what turning the stick is on a keyboard, and fingers
++        // overlap: the newest one down is the only one that counts.
++        static bool was[4];
++        static int newest = -1;
++        for (int i = 0; i < 4; i++) {
++            const bool down = k[g_key[KeyUp + i]];
++            if (down && (!was[i] || newest < 0)) newest = i;
++            was[i] = down;
++        }
++        if (newest >= 0 && !was[newest]) {
++            newest = -1;
++            for (int i = 0; i < 4; i++) if (was[i]) newest = i;
++        }
++        move = newest >= 0;
++        fx = newest == 2 ? -1.0f : newest == 3 ? 1.0f : 0.0f;
++        fy = newest == 0 ? 1.0f : newest == 1 ? -1.0f : 0.0f;
++    }
++    if (spin || !player_turns()) {
 +        free_aim_push(0, 0);
 +    } else if (both || (strafe() == StrafeKeys && g_mouse && !by_stick)) {
 +        // The right stick turns and tilts as the mouse does, and the left one or the keys step
@@ -2669,6 +2845,7 @@ index 0000000..717bdbf
 +static constexpr float kTurnPerCount = 0.0016f;
 +void mouse_moved(int dx, int dy) {
 +    if (g_open || !SDL_GetRelativeMouseMode()) return;
++    if (abs(dx) + abs(dy) > 2) g_keys_last = true;
 +    const float k = kTurnPerCount * g_mouse_speed;
 +    mouse_look_add(-dx * k, (g_mouse_invert ? -dy : dy) * k * 57.29578f);
 +}
@@ -2845,6 +3022,9 @@ index 0000000..717bdbf
 +        v.push_back(link("Mouse", Mouse, "Mouse aim, its speed and its buttons."));
 +        v.push_back(link("Controller buttons", PadButtons, "Choose which button does what."));
 +        v.push_back(link("Keyboard keys", Keys, "Choose which key does what."));
++        if (g_wants_spin)
++            v.push_back(choice("Button icons", "prompts", "auto", {{"auto", "What I used last"}, {"keys", "Keyboard and mouse"}, {"pad", "Controller"}},
++                               "What the game shows when it wants a button pressed.", prompts_update, true));
 +        v.push_back(onoff("Rumble", "rumble", true, "The controller's vibration.", bindings_load));
 +        v.push_back(onoff("Flip right stick left/right", "invert_aim_x", false, "Swaps left and right on the right stick.", bindings_load));
 +        v.push_back(onoff("Flip right stick up/down", "invert_aim_y", false, "Swaps up and down on the right stick.", bindings_load));
@@ -2902,6 +3082,7 @@ index 0000000..717bdbf
 +                         for (const char* n : {"skip_intro", "rumble", "mouse_aim", "crosshair"}) setting_set(n, "yes");
 +                         setting_set("strafe", "off");
 +                         setting_set("auto_lock", "free");
++                         setting_set("prompts", "auto");
 +                         setting_set("volume", "100");
 +                         if (g_fov_original > 0) setting_set("fov", std::to_string(g_fov_original));
 +                         setting_set("sound_buffer", "100");
@@ -3311,10 +3492,10 @@ index 0000000..281296c
 +}  // namespace menu
 diff --git a/runtime/menu_game.h b/runtime/menu_game.h
 new file mode 100644
-index 0000000..c6b3d63
+index 0000000..5fdce9c
 --- /dev/null
 +++ b/runtime/menu_game.h
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,32 @@
 +// What a game project adds to the settings menu (menu.h): a list of places to jump to.
 +// Installed from a static initializer; the frontend calls it on its own thread.
 +#pragma once
@@ -3330,6 +3511,23 @@ index 0000000..c6b3d63
 +};
 +void menu_set_places(const MenuPlaces& p);
 +const MenuPlaces* menu_places();
++
++// What the game's own button icons are to show, for a project that draws them as keys
++// (gx::render_set_paint). Kept by the menu, on the frontend's thread; asked on any.
++struct Prompts {
++    bool keys = false;             // the keyboard and mouse are in use, not a controller
++    bool look = false;             // the mouse turns the player
++    std::string key[20];           // the key for each action, in the order of PromptKey
++    int mouse[8] = {-1, -1, -1, -1, -1, -1, -1, -1};   // for the first eight, 0 left 1 right 2 middle
++    bool operator==(const Prompts&) const = default;
++};
++enum PromptKey { KeyA, KeyB, KeyX, KeyY, KeyZ, KeyL, KeyR, KeyStart, KeyUp, KeyDown, KeyLeft, KeyRight,
++                 KeyCUp, KeyCDown, KeyCLeft, KeyCRight, KeyDUp, KeyDDown, KeyDLeft, KeyDRight };
++Prompts prompts();
++void prompts_set(const Prompts& p, void (*changed)());
++// The game is asking for the stick to be turned round and round: the stick's movement goes in
++// as it is, and of the keys that push it the last one pressed counts. Null if it never does.
++extern bool (*g_wants_spin)();
 diff --git a/runtime/mmu.cpp b/runtime/mmu.cpp
 index b5f1019..9079e24 100644
 --- a/runtime/mmu.cpp
@@ -3557,10 +3755,10 @@ index 67e6472..d7e0992 100644
  void clock_set_cpu_scale(double n);
 diff --git a/runtime/settings.cpp b/runtime/settings.cpp
 new file mode 100644
-index 0000000..bf343cb
+index 0000000..655612b
 --- /dev/null
 +++ b/runtime/settings.cpp
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,112 @@
 +#include "settings.h"
 +#include "menu_game.h"
 +#include <algorithm>
@@ -3660,6 +3858,18 @@ index 0000000..bf343cb
 +
 +static MenuPlaces g_places;
 +void menu_set_places(const MenuPlaces& p) { g_places = p; }
++bool (*g_wants_spin)() = nullptr;
++static Prompts g_prompts;
++static std::mutex g_prompts_mutex;
++Prompts prompts() { std::lock_guard<std::mutex> lk(g_prompts_mutex); return g_prompts; }
++void prompts_set(const Prompts& p, void (*changed)()) {
++    {
++        std::lock_guard<std::mutex> lk(g_prompts_mutex);
++        if (p == g_prompts) return;
++        g_prompts = p;
++    }
++    changed();
++}
 +const MenuPlaces* menu_places() { return g_places.count ? &g_places : nullptr; }
 diff --git a/runtime/settings.h b/runtime/settings.h
 new file mode 100644

@@ -64,7 +64,7 @@ def main():
     # The runtime and this game's additions, compiled.
     sources = [s for s in glob.glob(RT + '/**/*.cpp', recursive=True)
                if os.path.relpath(s, RT).replace(os.sep, '/') not in ('bench_main.cpp', 'audio_stub.cpp', 'gx/render_stub.cpp')]
-    sources += [os.path.join(RT, 'gx', 'glad', 'src', 'gl.c'), os.path.join(ROOT, 'src', 'monsterhouse.cpp')]
+    sources += [os.path.join(RT, 'gx', 'glad', 'src', 'gl.c'), *sorted(glob.glob(os.path.join(ROOT, 'src', '*.cpp')))]
     include = ['-I' + RT, '-I' + os.path.join(RT, 'gx', 'glad', 'include'), '-I' + os.path.join(sdl, 'include'),
                '-I' + os.path.join(sdl, 'include', 'SDL2')]
 

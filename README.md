@@ -31,6 +31,8 @@ select. Nobody has reported a play-through from start to end yet, so expect bugs
 - Widescreen up to 21:9, with nothing missing at the sides and the HUD at the edges
 - Up to 8 times the original resolution, and a field of view setting
 - Mouse and keyboard, with strafing that uses the game's own lock-on steps
+- Keyboard and mouse icons in place of the GameCube's buttons, by your own key bindings; where the
+  game wants the stick turned round and round, tapping left and right does it
 - Free aim with a crosshair, up and down too (experimental, off by default)
 - Controllers, with a Switch Pro Controller's buttons by their labels
 - The logos at the start skipped
@@ -100,6 +102,7 @@ After a crash, add `data/monsterhouse.log`. If the sound breaks up, add
 
 ## What is where
 
+- `src/prompts.cpp`: the game's button icons as keys and mouse buttons
 - `src/monsterhouse.cpp`: this game's own additions, called from `recomp/patches.txt` or, for
   code that the game loads with its levels, found by its instructions
 - `src/levels.inc`: the starting points for the level select
