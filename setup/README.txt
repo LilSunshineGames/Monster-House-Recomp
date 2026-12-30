@@ -16,7 +16,8 @@ may ask about it too, as it compiles a new program on your computer.
 
 IN THE GAME
 
-Esc (- on a Switch Pro Controller, Back or Share on others) opens the settings.
+Esc (- on a Switch Pro Controller, Back or Share on others, or Start held for a second where
+there is neither) opens the settings.
 F11 is full screen.
 
 THE FOLDER "DATA"

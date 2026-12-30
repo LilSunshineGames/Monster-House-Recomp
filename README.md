@@ -31,8 +31,12 @@ select. Nobody has reported a play-through from start to end yet, so expect bugs
 - Widescreen up to 21:9, with nothing missing at the sides and the HUD at the edges
 - Up to 8 times the original resolution, and a field of view setting
 - Mouse and keyboard, with strafing that uses the game's own lock-on steps
-- Keyboard and mouse icons in place of the GameCube's buttons, by your own key bindings; where the
-  game wants the stick turned round and round, tapping left and right does it
+- Xbox, PlayStation, Switch and GameCube controllers, and hundreds of others; with several
+  connected, the one you pick up plays
+- The game's button icons show what you play with: your keys and mouse buttons, or your
+  controller's own, by your own bindings; where the game wants the stick turned round and round,
+  tapping left and right does it on a keyboard
+- A controller that is not known: put its line in a `gamecontrollerdb.txt` beside `settings.txt`
 - Free aim with a crosshair, up and down too (experimental, off by default)
 - Controllers, with a Switch Pro Controller's buttons by their labels
 - The logos at the start skipped
@@ -102,7 +106,9 @@ After a crash, add `data/monsterhouse.log`. If the sound breaks up, add
 
 ## What is where
 
-- `src/prompts.cpp`: the game's button icons as keys and mouse buttons
+- `src/prompts.cpp`: the game's button icons as keys, mouse buttons and other controllers' buttons
+- `src/controllers.cpp`: which button is which on controllers SDL does not know, from the
+  community's list by `tools/update_controllers.py`
 - `src/monsterhouse.cpp`: this game's own additions, called from `recomp/patches.txt` or, for
   code that the game loads with its levels, found by its instructions
 - `src/levels.inc`: the starting points for the level select

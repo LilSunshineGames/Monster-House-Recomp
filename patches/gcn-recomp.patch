@@ -2125,20 +2125,21 @@ index 0000000..8f5f4c5
 +    return true;
 +}
 diff --git a/runtime/main.cpp b/runtime/main.cpp
-index b959871..78e696a 100644
+index b959871..7a22f15 100644
 --- a/runtime/main.cpp
 +++ b/runtime/main.cpp
-@@ -2,6 +2,9 @@
+@@ -2,6 +2,10 @@
  // batches produced by the guest thread.
  #include "runtime.h"
  #include "platform.h"
 +#include "settings.h"
 +#include "menu.h"
++#include "menu_game.h"
 +#include "gx/overlay.h"
  #include "input_script.h"
  #include "input_log.h"
  #include "input_map.h"
-@@ -125,6 +128,7 @@ static void on_interrupt() {
+@@ -125,6 +129,7 @@ static void on_interrupt() {
  
  static void on_fault(const void* fault_addr, int code) {
      if (const char* path = getenv("GCN_RAM_DUMP")) {
@@ -2146,7 +2147,7 @@ index b959871..78e696a 100644
          if (FILE* f = fopen(path, "wb")) { fwrite(g_mem, 1, RAM_SIZE, f); fclose(f); fprintf(stderr, "RAM written to %s\n", path); }
      }
      uintptr_t a = (uintptr_t)fault_addr;
-@@ -141,74 +145,70 @@ static void on_fault(const void* fault_addr, int code) {
+@@ -141,77 +146,117 @@ static void on_fault(const void* fault_addr, int code) {
  }
  
  bool audio_open();
@@ -2156,7 +2157,9 @@ index b959871..78e696a 100644
  // ---------------------------------------------------------------------------
  // Input: keyboard + first game controller -> GC pad 1, and controls.txt (input_map.h)
  // ---------------------------------------------------------------------------
- static SDL_GameController* g_ctrl;
+-static SDL_GameController* g_ctrl;
++static SDL_GameController* g_ctrl;                 // the one in use
++static std::vector<SDL_GameController*> g_ctrls;   // all that are connected
 +static SDL_Window* g_window;
  
 -static uint8_t axis_to_u8(int v, bool invert) {
@@ -2197,29 +2200,6 @@ index b959871..78e696a 100644
 -    if (sx || sy) {
 -        p.stick_x = (uint8_t)(128 + sx);
 -        p.stick_y = (uint8_t)(128 + sy);
--    }
--    if (g_ctrl) {
--        auto b = [&](SDL_GameControllerButton btn) { return SDL_GameControllerGetButton(g_ctrl, btn); };
--        if (b(SDL_CONTROLLER_BUTTON_A)) p.buttons |= PAD_A;
--        if (b(SDL_CONTROLLER_BUTTON_X)) p.buttons |= PAD_B;
--        if (b(SDL_CONTROLLER_BUTTON_B)) p.buttons |= PAD_X;
--        if (b(SDL_CONTROLLER_BUTTON_Y)) p.buttons |= PAD_Y;
--        if (b(SDL_CONTROLLER_BUTTON_START)) p.buttons |= PAD_START;
--        if (b(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) p.buttons |= PAD_Z;
--        if (b(SDL_CONTROLLER_BUTTON_DPAD_UP)) p.buttons |= PAD_UP;
--        if (b(SDL_CONTROLLER_BUTTON_DPAD_DOWN)) p.buttons |= PAD_DOWN;
--        if (b(SDL_CONTROLLER_BUTTON_DPAD_LEFT)) p.buttons |= PAD_LEFT;
--        if (b(SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) p.buttons |= PAD_RIGHT;
--        int lx = SDL_GameControllerGetAxis(g_ctrl, SDL_CONTROLLER_AXIS_LEFTX);
--        int ly = SDL_GameControllerGetAxis(g_ctrl, SDL_CONTROLLER_AXIS_LEFTY);
--        if (abs(lx) > 4000 || abs(ly) > 4000) { p.stick_x = axis_to_u8(lx, false); p.stick_y = axis_to_u8(ly, true); }
--        int rx = SDL_GameControllerGetAxis(g_ctrl, SDL_CONTROLLER_AXIS_RIGHTX);
--        int ry = SDL_GameControllerGetAxis(g_ctrl, SDL_CONTROLLER_AXIS_RIGHTY);
--        if (abs(rx) > 1000 || abs(ry) > 1000) { p.cstick_x = axis_to_u8(rx, false); p.cstick_y = axis_to_u8(ry, true); }
--        int lt = SDL_GameControllerGetAxis(g_ctrl, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
--        int rt = SDL_GameControllerGetAxis(g_ctrl, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
--        if (lt > 1000) { p.trig_l = std::max(p.trig_l, (uint8_t)(lt * 255 / 32767)); if (lt > 30000) p.buttons |= PAD_L; }
--        if (rt > 1000) { p.trig_r = std::max(p.trig_r, (uint8_t)(rt * 255 / 32767)); if (rt > 30000) p.buttons |= PAD_R; }
 +// The picture's shape, its resolution and the swap, from the settings: at the start, and
 +// again whenever the menu changes one. The game's own picture is 640 by the 448 lines it
 +// shows, 10:7.
@@ -2259,12 +2239,28 @@ index b959871..78e696a 100644
 +        window_size(&w, &h);
 +        SDL_SetWindowSize(g_window, w, h);
      }
--    input_map_apply(p);
--    // The pad's rumble motor on the gamepad, renewed while it runs.
--    static bool rumbling = false;
--    const bool motor = pad_motor(0);
--    if (g_ctrl && (motor || rumbling)) SDL_GameControllerRumble(g_ctrl, motor ? 0x6000 : 0, motor ? 0xA000 : 0, motor ? 200 : 0);
--    rumbling = motor;
+-    if (g_ctrl) {
+-        auto b = [&](SDL_GameControllerButton btn) { return SDL_GameControllerGetButton(g_ctrl, btn); };
+-        if (b(SDL_CONTROLLER_BUTTON_A)) p.buttons |= PAD_A;
+-        if (b(SDL_CONTROLLER_BUTTON_X)) p.buttons |= PAD_B;
+-        if (b(SDL_CONTROLLER_BUTTON_B)) p.buttons |= PAD_X;
+-        if (b(SDL_CONTROLLER_BUTTON_Y)) p.buttons |= PAD_Y;
+-        if (b(SDL_CONTROLLER_BUTTON_START)) p.buttons |= PAD_START;
+-        if (b(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) p.buttons |= PAD_Z;
+-        if (b(SDL_CONTROLLER_BUTTON_DPAD_UP)) p.buttons |= PAD_UP;
+-        if (b(SDL_CONTROLLER_BUTTON_DPAD_DOWN)) p.buttons |= PAD_DOWN;
+-        if (b(SDL_CONTROLLER_BUTTON_DPAD_LEFT)) p.buttons |= PAD_LEFT;
+-        if (b(SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) p.buttons |= PAD_RIGHT;
+-        int lx = SDL_GameControllerGetAxis(g_ctrl, SDL_CONTROLLER_AXIS_LEFTX);
+-        int ly = SDL_GameControllerGetAxis(g_ctrl, SDL_CONTROLLER_AXIS_LEFTY);
+-        if (abs(lx) > 4000 || abs(ly) > 4000) { p.stick_x = axis_to_u8(lx, false); p.stick_y = axis_to_u8(ly, true); }
+-        int rx = SDL_GameControllerGetAxis(g_ctrl, SDL_CONTROLLER_AXIS_RIGHTX);
+-        int ry = SDL_GameControllerGetAxis(g_ctrl, SDL_CONTROLLER_AXIS_RIGHTY);
+-        if (abs(rx) > 1000 || abs(ry) > 1000) { p.cstick_x = axis_to_u8(rx, false); p.cstick_y = axis_to_u8(ry, true); }
+-        int lt = SDL_GameControllerGetAxis(g_ctrl, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+-        int rt = SDL_GameControllerGetAxis(g_ctrl, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+-        if (lt > 1000) { p.trig_l = std::max(p.trig_l, (uint8_t)(lt * 255 / 32767)); if (lt > 30000) p.buttons |= PAD_L; }
+-        if (rt > 1000) { p.trig_r = std::max(p.trig_r, (uint8_t)(rt * 255 / 32767)); if (rt > 30000) p.buttons |= PAD_R; }
 +}
 +
 +// The keyboard and the first game controller, as the menu assigns them, and controls.txt,
@@ -2273,10 +2269,62 @@ index b959871..78e696a 100644
 +static void merge_desktop_pad(PadState& p) {
 +    menu::read_controls(p, g_ctrl);
 +    if (!menu::is_open()) input_map_apply(p);
++}
++
++// ---- Controllers ----
++// Every one that is connected is open, and the one last picked up plays. Another takes over once it
++// has been held for a moment while the one in use is at rest: two that are the same controller,
++// as a driver may show it twice, move together and so never take turns.
++static void add_controller(int index) {
++    SDL_GameController* c = SDL_GameControllerOpen(index);
++    if (!c) return;
++    if (std::find(g_ctrls.begin(), g_ctrls.end(), c) != g_ctrls.end()) { SDL_GameControllerClose(c); return; }
++    g_ctrls.push_back(c);
++    if (!g_ctrl) g_ctrl = c;
++    const char* name = SDL_GameControllerName(c);
++    fprintf(stderr, "[pad] %s, %04x:%04x, type %d\n", name ? name : "?", SDL_GameControllerGetVendor(c), SDL_GameControllerGetProduct(c),
++            (int)SDL_GameControllerGetType(c));
++}
++static void remove_controller(SDL_JoystickID id) {
++    for (size_t i = 0; i < g_ctrls.size(); i++) {
++        if (SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_ctrls[i])) != id) continue;
++        if (g_ctrl == g_ctrls[i]) g_ctrl = nullptr;
++        SDL_GameControllerClose(g_ctrls[i]);
++        g_ctrls.erase(g_ctrls.begin() + (long)i);
++        if (!g_ctrl && !g_ctrls.empty()) g_ctrl = g_ctrls.back();
++        return;
+     }
+-    input_map_apply(p);
+-    // The pad's rumble motor on the gamepad, renewed while it runs.
+-    static bool rumbling = false;
+-    const bool motor = pad_motor(0);
+-    if (g_ctrl && (motor || rumbling)) SDL_GameControllerRumble(g_ctrl, motor ? 0x6000 : 0, motor ? 0xA000 : 0, motor ? 200 : 0);
+-    rumbling = motor;
++}
++static bool in_use(SDL_GameController* c) {
++    for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++)
++        if (SDL_GameControllerGetButton(c, (SDL_GameControllerButton)b)) return true;
++    for (int a = 0; a < SDL_CONTROLLER_AXIS_MAX; a++)
++        if (abs(SDL_GameControllerGetAxis(c, (SDL_GameControllerAxis)a)) > 16000) return true;
++    return false;
++}
++static void choose_controller() {
++    static SDL_GameController* other;
++    static uint32_t since;
++    if (g_ctrls.size() < 2 || in_use(g_ctrl)) { other = nullptr; return; }
++    SDL_GameController* now = nullptr;
++    for (SDL_GameController* c : g_ctrls)
++        if (c != g_ctrl && in_use(c) && (!now || c == other)) now = c;
++    if (now != other) { other = now; since = SDL_GetTicks(); }
++    if (other && SDL_GetTicks() - since >= 60) { g_ctrl = other; other = nullptr; }
  }
  
  static void update_pad() {
-@@ -225,16 +225,45 @@ static bool pump_events() {
++    choose_controller();
+     PadState p;
+     p.connected = true;
+     merge_desktop_pad(p);
+@@ -225,16 +270,38 @@ static bool pump_events() {
      bool running = true;
      while (SDL_PollEvent(&e)) {
          input_map_event(e);
@@ -2284,16 +2332,11 @@ index b959871..78e696a 100644
 +        if (e.type == SDL_MOUSEMOTION && e.motion.which != SDL_TOUCH_MOUSEID) menu::mouse_moved(e.motion.xrel, e.motion.yrel);
          if (e.type == SDL_QUIT) running = false;
          // A device controls.txt binds is the file's alone.
-         else if (e.type == SDL_CONTROLLERDEVICEADDED && !g_ctrl && !input_map_binds_index(e.cdevice.which))
-             g_ctrl = SDL_GameControllerOpen(e.cdevice.which);
+-        else if (e.type == SDL_CONTROLLERDEVICEADDED && !g_ctrl && !input_map_binds_index(e.cdevice.which))
+-            g_ctrl = SDL_GameControllerOpen(e.cdevice.which);
 -        else if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_ESCAPE) running = false;
-+        else if (e.type == SDL_CONTROLLERDEVICEREMOVED && g_ctrl &&
-+                 e.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_ctrl))) {
-+            SDL_GameControllerClose(g_ctrl);
-+            g_ctrl = nullptr;
-+            for (int i = 0; i < SDL_NumJoysticks() && !g_ctrl; i++)
-+                if (SDL_IsGameController(i) && !input_map_binds_index(i)) g_ctrl = SDL_GameControllerOpen(i);
-+        }
++        else if (e.type == SDL_CONTROLLERDEVICEADDED && !input_map_binds_index(e.cdevice.which)) add_controller(e.cdevice.which);
++        else if (e.type == SDL_CONTROLLERDEVICEREMOVED) remove_controller(e.cdevice.which);
 +        else if (e.type == SDL_KEYDOWN && !e.key.repeat && g_window &&
 +                 (e.key.keysym.scancode == SDL_SCANCODE_F11 ||
 +                  (e.key.keysym.scancode == SDL_SCANCODE_RETURN && (e.key.keysym.mod & KMOD_ALT))))
@@ -2323,7 +2366,7 @@ index b959871..78e696a 100644
  int main(int argc, char** argv) {
      // The game resetting the console starts it again in a fresh process, as a power cycle
      // would -- except in a replay, which would only replay itself from the start again.
-@@ -257,7 +286,7 @@ int main(int argc, char** argv) {
+@@ -257,7 +324,7 @@ int main(int argc, char** argv) {
      bool test_ffb = false;
      // --telemetry[=host:port]: the game's motion to a motion platform (telemetry.h).
      const char* telemetry_to = getenv("GCN_TELEMETRY");
@@ -2332,7 +2375,7 @@ index b959871..78e696a 100644
      for (int i = 1; i < argc; i++) {
          if (!strcmp(argv[i], "--log-all")) for (auto& e : g_log_enabled) e = true;
          else if (!strncmp(argv[i], "--log=", 6)) {
-@@ -305,6 +334,7 @@ int main(int argc, char** argv) {
+@@ -305,6 +372,7 @@ int main(int argc, char** argv) {
          fprintf(stderr, "No game image found. Put your " GCN_GAME_TITLE " .iso or .ciso in rom/ or pass its path.\n");
          return 1;
      }
@@ -2340,11 +2383,22 @@ index b959871..78e696a 100644
      mem_init();
      timing_init();
      if (fast) clock_set_scale(0);  // run as fast as the host allows; the game sees 60 Hz regardless
-@@ -349,16 +379,25 @@ int main(int argc, char** argv) {
+@@ -349,16 +417,36 @@ int main(int argc, char** argv) {
      // Joysticks are read without the window's focus: in --vr the headset has it, and a
      // wheel or pedals have no reason to stop when another window is clicked.
      SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
 +    SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "1");  // merge_desktop_pad relies on it
++    // Without these a PlayStation controller does not rumble over Bluetooth.
++    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4_RUMBLE, "1");
++    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE, "1");
++    // Controllers SDL does not know: the project's list, what Steam or the user has set for all
++    // games, which is given last to count, and gamecontrollerdb.txt beside settings.txt.
++    if (g_controller_db) {
++        std::string all = g_controller_db;
++        if (const char* own = SDL_getenv(SDL_HINT_GAMECONTROLLERCONFIG)) all += own;
++        SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLERCONFIG, all.c_str(), SDL_HINT_OVERRIDE);
++    }
++    if (plat_readable("gamecontrollerdb.txt")) SDL_SetHint(SDL_HINT_GAMECONTROLLERCONFIG_FILE, "gamecontrollerdb.txt");
      if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC) != 0) fatal("SDL_Init: %s", SDL_GetError());
      input_map_load(controls);
 +    g_scale_asked = scale;
@@ -2368,7 +2422,7 @@ index b959871..78e696a 100644
      if (!win) fatal("SDL_CreateWindow: %s", SDL_GetError());
      // Ask for the newest core profile first: the renderer needs only GCN_GL_MAJOR.MINOR, but an
      // OpenXR runtime may want more of the context it shares (Meta's wants 4.0), and drivers
-@@ -381,7 +420,7 @@ int main(int argc, char** argv) {
+@@ -381,7 +469,7 @@ int main(int argc, char** argv) {
          "  offers legacy OpenGL (\"GDI Generic\" 1.1, typical for a VM with no GL driver),\n"
          "  install a GL implementation that provides it -- see docs/dev/graphics.md.";
      if (!ctx) fatal("SDL_GL_CreateContext: %s\n%s", SDL_GetError(), kGLHelp);
@@ -2377,7 +2431,7 @@ index b959871..78e696a 100644
      // A legacy driver still "loads": it resolves the GL 1.1 exports and leaves every
      // 2.0+ entry point null, so check the version before handing off to the renderer.
      int glver = gl_load_with(SDL_GL_GetProcAddress);
-@@ -406,11 +445,20 @@ int main(int argc, char** argv) {
+@@ -406,11 +494,20 @@ int main(int argc, char** argv) {
          plat_exit_now(rc);
      }
  #endif
@@ -2399,7 +2453,7 @@ index b959871..78e696a 100644
      audio_open();
  
      uint32_t entry = boot_load(iso);
-@@ -421,13 +469,27 @@ int main(int argc, char** argv) {
+@@ -421,13 +518,27 @@ int main(int argc, char** argv) {
      const float theater_stereo_m = getenv("GCN_THEATER_STEREO") ? (float)atof(getenv("GCN_THEATER_STEREO")) : 0.0f;
      auto t0 = std::chrono::steady_clock::now();
      while (running) {
@@ -2429,7 +2483,7 @@ index b959871..78e696a 100644
          // GCN_STEREOLOG=1: what the game's stereo hook (vr_game.h) would have a headset
          // show, whenever the answer changes, numbered as the frame dumps are.
          static const bool stereolog = getenv("GCN_STEREOLOG") != nullptr;
-@@ -466,11 +528,57 @@ int main(int argc, char** argv) {
+@@ -466,11 +577,57 @@ int main(int argc, char** argv) {
              }();
              presented = gx::render_execute_stereo_pair(*b, 0, 0, theater_stereo_m * u, 3.2f * u);
          } else {
@@ -2487,7 +2541,7 @@ index b959871..78e696a 100644
              if (record::active()) {
                  int rw, rh;
                  SDL_GL_GetDrawableSize(win, &rw, &rh);
-@@ -486,6 +594,19 @@ int main(int argc, char** argv) {
+@@ -486,6 +643,19 @@ int main(int argc, char** argv) {
                  SDL_SetWindowTitle(win, title);
                  frames = 0;
                  t0 = now;
@@ -2509,10 +2563,10 @@ index b959871..78e696a 100644
      }
 diff --git a/runtime/menu.cpp b/runtime/menu.cpp
 new file mode 100644
-index 0000000..755315e
+index 0000000..859c9d2
 --- /dev/null
 +++ b/runtime/menu.cpp
-@@ -0,0 +1,925 @@
+@@ -0,0 +1,969 @@
 +#include "menu.h"
 +#include "runtime.h"
 +#include "settings.h"
@@ -2597,6 +2651,21 @@ index 0000000..755315e
 +    return t == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO || t == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_LEFT ||
 +           t == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT || t == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
 +}
++// A GameCube controller, by itself or on an adapter. SDL has no type for one.
++static bool gamecube(SDL_GameController* c) {
++    if (!c) return false;
++    if (SDL_GameControllerGetVendor(c) == 0x057E && SDL_GameControllerGetProduct(c) == 0x0337) return true;
++    const char* n = SDL_GameControllerName(c);
++    return n && (strstr(n, "GameCube") || strstr(n, "Gamecube")) && !nintendo(c);
++}
++// SDL has its buttons by their labels (as for all of Nintendo's), and not by their places.
++static bool by_label(SDL_GameController* c) {
++    if (nintendo(c)) return true;
++    if (!gamecube(c)) return false;
++    // But for some adapters the list has them the other way: B there is the button on the right.
++    const uint16_t maker = SDL_GameControllerGetVendor(c);
++    return maker != 0x2DC8 && !(maker == 0x0079 && SDL_GameControllerGetBindForButton(c, SDL_CONTROLLER_BUTTON_B).value.button == 0);
++}
 +static bool playstation(SDL_GameController* c) {
 +    if (!c) return false;
 +    const SDL_GameControllerType t = SDL_GameControllerGetType(c);
@@ -2606,7 +2675,7 @@ index 0000000..755315e
 +// other pad it names them by position, and the GameCube's B goes on the left button.
 +static int pad_source(int i, SDL_GameController* c) {
 +    if (g_pad_src[i] != -2) return g_pad_src[i];
-+    if (!nintendo(c)) {
++    if (!by_label(c)) {
 +        if (kActions[i].value == PAD_B) return SDL_CONTROLLER_BUTTON_X;
 +        if (kActions[i].value == PAD_X) return SDL_CONTROLLER_BUTTON_B;
 +    }
@@ -2620,6 +2689,16 @@ index 0000000..755315e
 +}
 +static std::string source_name(int s, SDL_GameController* c) {
 +    const bool n = nintendo(c), p = playstation(c);
++    if (gamecube(c)) {
++        const bool l = by_label(c);
++        switch (s) {
++        case SRC_LT: return "L";
++        case SRC_RT: return "R";
++        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return "Z";
++        case SDL_CONTROLLER_BUTTON_B: return l ? "B" : "X";
++        case SDL_CONTROLLER_BUTTON_X: return l ? "X" : "B";
++        }
++    }
 +    switch (s) {
 +    case SRC_NONE: return "-";
 +    case SRC_LT: return n ? "ZL" : p ? "L2" : "LT";
@@ -2702,8 +2781,18 @@ index 0000000..755315e
 +static void prompts_update() {
 +    const std::string which = setting("prompts", "auto");
 +    Prompts p;
-+    p.keys = which == "keys" || (which != "pad" && g_keys_last);
++    p.keys = which == "keys" || (which == "auto" && g_keys_last);
 +    p.look = g_mouse;
++    SDL_GameController* c = g_host.pad ? g_host.pad() : nullptr;
++    p.style = which == "xbox" ? Prompts::Xbox : which == "playstation" ? Prompts::PlayStation : which == "switch" ? Prompts::Switch
++              : which == "gamecube" || !c || gamecube(c) ? Prompts::GameCube
++              : playstation(c) ? Prompts::PlayStation : nintendo(c) ? Prompts::Switch : Prompts::Xbox;
++    for (int i = 0; i < kPadActions; i++) {
++        int s = pad_source(i, c);
++        // Told that it looks like a Switch's, one that is not has the letters the other way round.
++        if (p.style == Prompts::Switch && !by_label(c) && s >= 0 && s < 4) s ^= 1;
++        p.pad[i] = s;
++    }
 +    static_assert(kActionCount == 20);
 +    for (int i = 0; i < kActionCount; i++) p.key[i] = key_label(g_key[i]);
 +    for (int b = 2; b >= 0; b--)
@@ -3023,8 +3112,9 @@ index 0000000..755315e
 +        v.push_back(link("Controller buttons", PadButtons, "Choose which button does what."));
 +        v.push_back(link("Keyboard keys", Keys, "Choose which key does what."));
 +        if (g_wants_spin)
-+            v.push_back(choice("Button icons", "prompts", "auto", {{"auto", "What I used last"}, {"keys", "Keyboard and mouse"}, {"pad", "Controller"}},
-+                               "What the game shows when it wants a button pressed.", prompts_update, true));
++            v.push_back(choice("Button icons", "prompts", "auto", {{"auto", "Automatic"}, {"keys", "Keyboard and mouse"}, {"pad", "My controller"}, {"xbox", "Xbox"},
++                                {"playstation", "PlayStation"}, {"switch", "Nintendo Switch"}, {"gamecube", "GameCube (original)"}},
++                               "What the game shows for its buttons. Automatic goes by what you used last.", prompts_update, true));
 +        v.push_back(onoff("Rumble", "rumble", true, "The controller's vibration.", bindings_load));
 +        v.push_back(onoff("Flip right stick left/right", "invert_aim_x", false, "Swaps left and right on the right stick.", bindings_load));
 +        v.push_back(onoff("Flip right stick up/down", "invert_aim_y", false, "Swaps up and down on the right stick.", bindings_load));
@@ -3226,10 +3316,18 @@ index 0000000..755315e
 +    return m;
 +}
 +
++static bool no_back(SDL_GameController* c) { return !SDL_GameControllerHasButton(c, SDL_CONTROLLER_BUTTON_BACK); }
++
 +void update() {
 +    SDL_GameController* c = g_host.pad();
 +    static bool was_back = false;
-+    const bool back = c && SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_BACK);
++    bool back = c && SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_BACK);
++    if (c && no_back(c)) {   // Start held for a second is it, on one without
++        static uint32_t since = 0;
++        if (!SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START)) since = 0;
++        else if (!since) since = SDL_GetTicks() | 1;
++        back = since && SDL_GetTicks() - since > 1000;
++    }
 +    const bool pressed = back && !was_back;
 +    was_back = back;
 +    if (!g_open) {
@@ -3377,7 +3475,7 @@ index 0000000..755315e
 +        for (const auto& b : bar) overlay::rect(b[0], b[1], b[2], b[3], 0xF4EFE2E0);
 +    }
 +    SDL_GameController* c = g_host.pad();
-+    const std::string menu_button = nintendo(c) ? "-" : playstation(c) ? "Share" : "Back";
++    const std::string menu_button = c && no_back(c) ? "Hold Start" : nintendo(c) ? "-" : playstation(c) ? "Share" : "Back";
 +    if (fps >= 0) {
 +        char t[32];
 +        snprintf(t, sizeof(t), "%.0f fps", fps);
@@ -3392,7 +3490,7 @@ index 0000000..755315e
 +    }
 +    if (hint || waits) {
 +        const std::string t = waits ? "The jump happens when this cutscene or pause ends"
-+                                    : "Settings: " + (c ? menu_button + " button or Esc" : std::string("Esc"));
++                                    : "Settings: " + (c ? menu_button + (no_back(c) ? " or Esc" : " button or Esc") : std::string("Esc"));
 +        const float tw = overlay::text_width(28 * s, t);
 +        overlay::rect((w - tw) / 2 - 20 * s, h - 78 * s, tw + 40 * s, 52 * s, kShade);
 +        overlay::text(w / 2.0f, h - 52 * s, 28 * s, kInk, t, 1);
@@ -3492,10 +3590,10 @@ index 0000000..281296c
 +}  // namespace menu
 diff --git a/runtime/menu_game.h b/runtime/menu_game.h
 new file mode 100644
-index 0000000..5fdce9c
+index 0000000..dbe402a
 --- /dev/null
 +++ b/runtime/menu_game.h
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,39 @@
 +// What a game project adds to the settings menu (menu.h): a list of places to jump to.
 +// Installed from a static initializer; the frontend calls it on its own thread.
 +#pragma once
@@ -3518,6 +3616,10 @@ index 0000000..5fdce9c
 +    bool keys = false;             // the keyboard and mouse are in use, not a controller
 +    bool look = false;             // the mouse turns the player
 +    std::string key[20];           // the key for each action, in the order of PromptKey
++    // The controller's buttons for the first eight: an SDL_GameControllerButton, 100 and 101 for
++    // the left and right triggers, -1 for none; and whose buttons they are to look like.
++    enum Style { GameCube, Xbox, PlayStation, Switch } style = GameCube;
++    int pad[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
 +    int mouse[8] = {-1, -1, -1, -1, -1, -1, -1, -1};   // for the first eight, 0 left 1 right 2 middle
 +    bool operator==(const Prompts&) const = default;
 +};
@@ -3528,6 +3630,9 @@ index 0000000..5fdce9c
 +// The game is asking for the stick to be turned round and round: the stick's movement goes in
 +// as it is, and of the keys that push it the last one pressed counts. Null if it never does.
 +extern bool (*g_wants_spin)();
++// Lines of SDL's kind that say which button is which on controllers it does not know, for the
++// frontend to give it before it looks for any. Null for none.
++extern const char* g_controller_db;
 diff --git a/runtime/mmu.cpp b/runtime/mmu.cpp
 index b5f1019..9079e24 100644
 --- a/runtime/mmu.cpp
@@ -3755,10 +3860,10 @@ index 67e6472..d7e0992 100644
  void clock_set_cpu_scale(double n);
 diff --git a/runtime/settings.cpp b/runtime/settings.cpp
 new file mode 100644
-index 0000000..655612b
+index 0000000..1d25d5f
 --- /dev/null
 +++ b/runtime/settings.cpp
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,113 @@
 +#include "settings.h"
 +#include "menu_game.h"
 +#include <algorithm>
@@ -3859,6 +3964,7 @@ index 0000000..655612b
 +static MenuPlaces g_places;
 +void menu_set_places(const MenuPlaces& p) { g_places = p; }
 +bool (*g_wants_spin)() = nullptr;
++const char* g_controller_db = nullptr;
 +static Prompts g_prompts;
 +static std::mutex g_prompts_mutex;
 +Prompts prompts() { std::lock_guard<std::mutex> lk(g_prompts_mutex); return g_prompts; }

@@ -1,4 +1,5 @@
-// The game's button icons as keys and mouse buttons, while those are what is played with. They
+// The game's button icons as what is played with: keys and mouse buttons, or the buttons of
+// another controller than its own. They
 // are all in one texture, its font's, each in a place of its own; the turning stick that asks
 // for a way out of somebody's grip is four more. What is drawn over them here is drawn from
 // scratch (gx::render_set_paint), larger than the originals, with the keys as they are set.
@@ -146,6 +147,83 @@ void mouse(Canvas& c, Rect r, int button) {
     c.round_box(cx - ww, wy, cx + ww, wy + wh, ww, button == 2 ? kLit : kSide);
 }
 
+// ---- A controller's ----
+Color ink_of(Prompts::Style style, int button) {
+    static constexpr Color kXbox[4] = {{0.42f, 0.80f, 0.30f}, {0.95f, 0.33f, 0.27f}, {0.32f, 0.62f, 0.96f}, {0.98f, 0.80f, 0.20f}};
+    static constexpr Color kPlay[4] = {{0.50f, 0.72f, 0.95f}, {0.96f, 0.38f, 0.42f}, {0.94f, 0.56f, 0.80f}, {0.33f, 0.82f, 0.66f}};
+    if (button < 0 || button > 3 || style == Prompts::Switch) return kFace;
+    return style == Prompts::Xbox ? kXbox[button] : kPlay[button];
+}
+constexpr Color kPadFace{0.17f, 0.17f, 0.20f}, kPadRing{0.72f, 0.72f, 0.76f};
+void disc(Canvas& c, float cx, float cy, float r, Color face, Color ring, float rim) {
+    c.round_box(cx - r, cy - r, cx + r, cy + r, r, kDark);
+    c.round_box(cx - r + rim * 0.5f, cy - r + rim * 0.5f, cx + r - rim * 0.5f, cy + r - rim * 0.5f, r - rim * 0.5f, ring);
+    c.round_box(cx - r + rim * 1.5f, cy - r + rim * 1.5f, cx + r - rim * 1.5f, cy + r - rim * 1.5f, r - rim * 1.5f, face);
+}
+// PlayStation's four: cross, circle, square and triangle, as SDL numbers them.
+void shape(Canvas& c, float cx, float cy, float r, int which, Color ink) {
+    const float t = r * 0.17f;   // half a stroke
+    c.fill(cx - r, cy - r, cx + r, cy + r, ink, [=](float x, float y) {
+        const float u = x - cx, v = y - cy;
+        if (which == 0) {
+            const float a = fabsf(u + v) * 0.7071f, b = fabsf(u - v) * 0.7071f;
+            return std::max(std::min(t - a, r * 1.05f - b), std::min(t - b, r * 1.05f - a));
+        }
+        if (which == 1) return t - fabsf(hypotf(u, v) - r * 0.82f);
+        if (which == 2) return t - fabsf(std::max(fabsf(u), fabsf(v)) - r * 0.70f);
+        const float w = v - r * 0.12f;   // the distance out of a triangle with its middle here
+        return t - fabsf(std::max(w, fabsf(u) * 0.866f - w * 0.5f) - r * 0.45f);
+    });
+}
+// One of SDL's buttons, 100 and 101 being the triggers.
+void pad_button(Canvas& c, Rect r, int button, Prompts::Style style) {
+    const float cx = r.x + r.w / 2, cy = r.y + r.h / 2, d = std::min(r.w, r.h), rim = std::max(0.45f, d * 0.045f);
+    const bool play = style == Prompts::PlayStation, ns = style == Prompts::Switch;
+    if (button >= 0 && button < 4) {
+        disc(c, cx, cy, d / 2, kPadFace, kPadRing, rim);
+        if (play) shape(c, cx, cy, d * 0.29f, button, ink_of(style, button));
+        else c.text(cx, cy, d * 0.74f, std::string(1, "ABXY"[button]), ink_of(style, button));
+        return;
+    }
+    if (button == 6) {   // Start: a plus on a Switch, three lines on the others
+        disc(c, cx, cy, d / 2, kPadFace, kPadRing, rim);
+        const float l = d * 0.24f, t = d * 0.055f;
+        if (ns) {
+            c.round_box(cx - l, cy - t * 1.4f, cx + l, cy + t * 1.4f, t * 0.5f, kFace);
+            c.round_box(cx - t * 1.4f, cy - l, cx + t * 1.4f, cy + l, t * 0.5f, kFace);
+        } else {
+            for (int i = -1; i <= 1; i++) c.round_box(cx - l, cy + i * d * 0.17f - t, cx + l, cy + i * d * 0.17f + t, t * 0.5f, kFace);
+        }
+        return;
+    }
+    std::string name = "-";
+    const char* const kNames[6][3] = {{"LB", "L1", "L"}, {"RB", "R1", "R"}, {"LT", "L2", "ZL"}, {"RT", "R2", "ZR"}, {"LS", "L3", "LS"}, {"RS", "R3", "RS"}};
+    const int row = button == 9 ? 0 : button == 10 ? 1 : button == 100 ? 2 : button == 101 ? 3 : button == 7 ? 4 : button == 8 ? 5 : -1;
+    if (row >= 0) name = kNames[row][play ? 1 : ns ? 2 : 0];
+    if (row >= 4) {
+        disc(c, cx, cy, d / 2, kPadFace, kPadRing, rim);
+        c.text(cx, cy, d * 0.42f, name, kFace);
+        return;
+    }
+    // The ones along its edge: a trigger is rounder on top than a shoulder button.
+    const float h = std::min(r.h, r.w * 0.62f), w = std::min(r.w, h * 2.0f), x0 = cx - w / 2, y0 = cy - h / 2, x1 = x0 + w, y1 = y0 + h;
+    auto body = [&](float in, Color col) {
+        const float top = h * (row >= 2 ? 0.48f : 0.3f), foot = h * 0.14f;
+        c.fill(x0, y0, x1, y1, col, [=](float x, float y) {
+            return Canvas::box(x, y, x0 + in, y0 + in, x1 - in, y1 - in, std::max(0.1f, (y < cy ? top : foot) - in));
+        });
+    };
+    body(0, kDark);
+    body(rim * 0.5f, kPadRing);
+    body(rim * 1.5f, kPadFace);
+    c.text(cx, cy + h * 0.02f, std::min(h * 0.74f, w * 0.72f / Canvas::width(name)), name, kFace);
+}
+void pad_stick(Canvas& c, float cx, float cy, float r, bool right) {
+    disc(c, cx, cy, r, kPadFace, kPadRing, std::max(0.45f, r * 0.09f));
+    c.round_box(cx - r * 0.66f, cy - r * 0.66f, cx + r * 0.66f, cy + r * 0.66f, r * 0.66f, {0.32f, 0.32f, 0.37f});
+    c.text(cx, cy, r * 1.05f, right ? "R" : "L", kFace);
+}
+
 // Four keys as they lie on the keyboard: up, down, left, right.
 void four(Canvas& c, Rect r, const std::string* k) {
     const float w = r.w / 3, h = std::min(w, r.h / 2), y = r.y + (r.h - 2 * h) / 2, gap = 0.25f;
@@ -181,7 +259,8 @@ gx::Painted paint_font(const Prompts& p, uint32_t w, uint32_t h, const std::vect
     };
     for (const auto& b : kButtons) {
         c.clear(b.at.x, b.at.y, b.at.w, b.at.h);
-        if (b.what < 8 && p.mouse[b.what] >= 0 && b.at.h >= 20) mouse(c, b.at, p.mouse[b.what]);
+        if (!p.keys) pad_button(c, b.at, p.pad[b.what], p.style);
+        else if (b.what < 8 && p.mouse[b.what] >= 0 && b.at.h >= 20) mouse(c, b.at, p.mouse[b.what]);
         else key(c, b.at, p.key[b.what]);
     }
     // The stick, and the C stick: all ways, up and down, to the sides, and by itself.
@@ -191,11 +270,19 @@ gx::Painted paint_font(const Prompts& p, uint32_t w, uint32_t h, const std::vect
                           kWide[2] = {{0, 70, 32, 18}, {105, 108, 32, 19}}, kAlone[2] = {{213, 89, 32, 18}, {85, 108, 19, 19}};
         for (const Rect* r : {&kAll[s], &kTall[s], &kWide[s], &kAlone[s]}) c.clear(r->x, r->y, r->w, r->h);
         const Rect a = kAll[s], t = kTall[s], w2 = kWide[s];
-        if (s && p.look) {   // looking round is the mouse's
-            mouse(c, {a.x + 7, a.y + 7, 18, 18}, -1);
-            mouse(c, {t.x, t.y + 7, 19, 18}, -1);
-            mouse(c, {w2.x + 7, w2.y, 18, 19}, -1);
-            mouse(c, kAlone[s], -1);
+        if (!p.keys || (s && p.look)) {   // looking round is the mouse's
+            const Rect l = kAlone[s];
+            if (p.keys) {
+                mouse(c, {a.x + 7, a.y + 7, 18, 18}, -1);
+                mouse(c, {t.x, t.y + 7, 19, 18}, -1);
+                mouse(c, {w2.x + 7, w2.y, 18, 19}, -1);
+                mouse(c, l, -1);
+            } else {
+                pad_stick(c, a.x + 16, a.y + 16, 9.5f, s);
+                pad_stick(c, t.x + t.w / 2, t.y + 16, 9.3f, s);
+                pad_stick(c, w2.x + 16, w2.y + w2.h / 2, 9.0f, s);
+                pad_stick(c, l.x + l.w / 2, l.y + l.h / 2, 9.0f, s);
+            }
             for (int way = 0; way < 4; way++) {
                 const float dx = way == 2 ? -13.5f : way == 3 ? 13.5f : 0, dy = way == 0 ? -13.0f : way == 1 ? 13.0f : 0;
                 c.arrow(a.x + 16 + dx, a.y + 16 + dy, 2.4f, way, kFace);
@@ -232,8 +319,9 @@ gx::Painted paint_spin(const Prompts& p, int frame, uint32_t w, uint32_t h) {
 
 gx::Painted paint(uint64_t hash, uint32_t w, uint32_t h, const std::vector<uint32_t>& own) {
     const Prompts p = prompts();
-    if (!p.keys) return {};
+    if (!p.keys && p.style == Prompts::GameCube) return {};   // as they are
     if (hash == kFont) return paint_font(p, w, h, own);
+    if (!p.keys) return {};   // a stick is a stick
     for (int i = 0; i < 4; i++)
         if (hash == kSpin[i]) return paint_spin(p, i, w, h);
     return {};

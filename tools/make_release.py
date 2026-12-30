@@ -153,7 +153,7 @@ def main():
     with open(os.path.join(here, 'README.txt')) as r, open(os.path.join(package, 'README.txt'), 'w', newline='\r\n') as w:
         w.write(r.read())
     shutil.copy(os.path.join(ROOT, 'LICENSE'), os.path.join(licenses, 'MonsterHouseRecomp.txt'))
-    shutil.copy(os.path.join(ROOT, 'THIRD_PARTY.md'), os.path.join(licenses, 'gcn-recomp and DejaVu.txt'))
+    shutil.copy(os.path.join(ROOT, 'THIRD_PARTY.md'), os.path.join(licenses, 'gcn-recomp and others.txt'))
     shutil.copy(os.path.join(TMP, f'SDL2-{SDL}', 'LICENSE.txt'), os.path.join(licenses, 'SDL2.txt'))
     shutil.copy(os.path.join(py, 'LICENSE.txt'), os.path.join(licenses, 'Python.txt'))
     shutil.copy(os.path.join(out, 'zig', 'LICENSE'), os.path.join(licenses, 'Zig.txt'))
