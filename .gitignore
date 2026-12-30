@@ -1,8 +1,10 @@
 # The game, and everything made from it. None of this may be published.
 rom/
-build*/
+/build/
+/build-*/
 dist/
 play/
+/data/
 *.iso
 *.ciso
 *.gcm

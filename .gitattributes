@@ -2,3 +2,5 @@
 *.sh text eol=lf
 *.patch text eol=lf
 cmake/zig/* text eol=lf
+setup/README.txt text eol=lf
+*.ico binary

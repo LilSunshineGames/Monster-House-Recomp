@@ -1,0 +1,74 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "LilSunshineGames/Monster-House-Recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Monster House, GameCube, US (.iso or .ciso)",
+      "help": "Your own disc image of the US version (GK5E78). Dolphin converts .rvz to .iso.",
+      "formats": [{ "type": "file", "extensions": ["iso", "gcm", "ciso"] }],
+      "check": { "ids": ["GK5E78"] }
+    }
+  ],
+  "prepare": {
+    "program": ["MonsterHouseRecomp.exe"],
+    "args": ["--prepare", "--game={input:game}", "--data={data}"],
+    "label": "Building the game from your disc",
+    "done": ["{data}/game/monsterhouse.exe", "{data}/game/version.txt"],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": ["MonsterHouseRecomp.exe"],
+    "args": ["--play", "--data={data}"],
+    "opens": "game"
+  },
+  "folders": {
+    "game": [{ "path": "{data}/rom" }],
+    "logs": [{ "path": "{data}" }]
+  },
+  "saves": ["{data}/saves", "{data}/settings.txt"],
+  "config": [{ "format": "ini", "file": [{ "path": "{data}/settings.txt" }] }],
+  "settings": [
+    {
+      "id": "fullscreen",
+      "label": "Full screen",
+      "choices": [
+        { "label": "Off", "set": { "fullscreen": "no" } },
+        { "label": "On", "set": { "fullscreen": "yes" } }
+      ],
+      "defaults": { "fullscreen": "no" }
+    },
+    {
+      "id": "aspect",
+      "label": "Shape of the picture",
+      "choices": [
+        { "label": "Your monitor's", "set": { "aspect": "auto" } },
+        { "label": "4:3, the original", "set": { "aspect": "4:3" } },
+        { "label": "16:9", "set": { "aspect": "16:9" } },
+        { "label": "16:10", "set": { "aspect": "16:10" } },
+        { "label": "21:9", "set": { "aspect": "21:9" } }
+      ],
+      "defaults": { "aspect": "auto" }
+    },
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "help": "Lower it if the game runs slowly.",
+      "choices": [
+        { "label": "Your monitor's", "set": { "resolution": "auto" } },
+        { "label": "The original", "set": { "resolution": "1" } },
+        { "label": "2 times", "set": { "resolution": "2" } },
+        { "label": "3 times", "set": { "resolution": "3" } },
+        { "label": "4 times", "set": { "resolution": "4" } },
+        { "label": "6 times", "set": { "resolution": "6" } },
+        { "label": "8 times", "set": { "resolution": "8" } }
+      ],
+      "defaults": { "resolution": "auto" }
+    }
+  ],
+  "system": {
+    "windows": { "version": "10" },
+    "minimum": { "storage": "3 GB free while it is set up, about 1 GB after" }
+  }
+}

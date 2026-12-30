@@ -4,8 +4,19 @@
 translated to C by [gcn-recomp](https://github.com/ethannicholas/gcn-recomp) and compiled,
 with widescreen, mouse aim, a settings menu and more on top.
 
+## How to play
+
+1. Download `MonsterHouseRecomp-…-Windows-x64.zip` from
+   [Releases](https://github.com/LilSunshineGames/Monster-House-Recomp/releases) and unzip it.
+2. Start `MonsterHouseRecomp.exe` and choose your own disc image: the US GameCube version
+   (GK5E78), as `.iso` or `.ciso`. Dolphin converts `.rvz` to `.iso`.
+3. It makes the game out of your disc, with a compiler that it brings along. That takes 2 to 15
+   minutes, once. From then on, the same program starts the game.
+
+Windows may warn about a program it does not know: More info, Run anyway.
+
 **There is no game here.** This repository has no code, art, sound or other data from the disc.
-You build it from your own copy of the US GameCube version, and what comes out contains the
+The game is built from your own copy of the US GameCube version, and what comes out contains the
 game, so it is for you alone: please do not share it or ask for it.
 
 A fan project, with no connection to Sony Pictures, THQ, Artificial Mind & Movement or Nintendo.
@@ -26,7 +37,9 @@ select. Nobody has reported a play-through from start to end yet, so expect bugs
 - A menu for all of it: Esc on the keyboard, - on a Switch Pro Controller, Back or Share on others
 - Level select, for testing, under Debug
 
-## What you need
+## Building it from the source
+
+This is for working on it; to play, see the top. You need:
 
 - Your own disc image of the US version (GK5E78), as `.iso` or `.ciso`. Dolphin converts `.rvz`
   to `.iso`.
@@ -35,7 +48,7 @@ select. Nobody has reported a play-through from start to end yet, so expect bugs
   Debian 12 (Ubuntu 22.04's SDL2 is too old), everything is
   `sudo apt install git cmake ninja-build python3 g++ libsdl2-dev libgl-dev`
 
-## Building
+Then:
 
     git clone --recursive https://github.com/LilSunshineGames/Monster-House-Recomp
     cd Monster-House-Recomp
@@ -82,8 +95,8 @@ again.
 ## Reporting a bug
 
 Say where it was: Settings > Debug > Show where I am puts the chapter and rooms on the screen.
-After a crash, run it from a terminal and copy the text it prints. If the sound breaks up, add
-`saves/sound_log.txt`. Do not attach anything from the disc.
+After a crash, add `data/monsterhouse.log`. If the sound breaks up, add
+`data/saves/sound_log.txt`. Do not attach anything from the disc.
 
 ## What is where
 
@@ -93,6 +106,8 @@ After a crash, run it from a terminal and copy the text it prints. If the sound 
 - `recomp/`: which functions the toolkit replaces, and the instructions patched
 - `analysis/symbols.txt`: where the functions are, from
   [decomp-toolkit](https://github.com/encounter/decomp-toolkit)
+- `setup/`, `tools/make_release.py`: the program for Windows that people download, and what packages
+  it; `recomplauncher.json` tells [RecompLauncher](https://recomplauncher.com) how to use it
 - `patches/gcn-recomp.patch`: changes to the toolkit. The main ones:
   - `interp.cpp`: an interpreter for the code in the level files, which is moved as it is loaded
     and cannot be translated ahead of time
