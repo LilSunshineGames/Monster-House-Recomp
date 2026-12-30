@@ -29,3 +29,8 @@
 801070B0 { void mh_view(CPU*, int, uint32_t, uint32_t); mh_view(c, 1, c->r[30] + 0xE8u, c->r[30]); }
 # The first frustum is only made again when the game changes the camera:
 80055FE8 { uint32_t mh_view_changed(uint32_t); c->r[0] = LD32(c->r[3] + 0x384u) | mh_view_changed(c->r[3]); }
+#
+# The gun follows the crosshair (mh_pose_end): an object's joints are about to take the pose of
+# its animation, and have taken it.
+80061BF0 { void mh_pose_begin(CPU*, uint32_t); mh_pose_begin(c, c->r[26]); } c->r[6] = LD32(c->r[26] + 0x6Cu);
+80061D1C { void mh_pose_end(CPU*); mh_pose_end(c); } c->r[0] = 0;

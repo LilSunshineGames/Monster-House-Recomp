@@ -466,6 +466,114 @@ static void run_tilt(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t)) {
     STF32(cam + 0x1F8, 0.0);
 }
 
+// ---- The gun follows the crosshair ----
+// The game holds a raised gun level and has no way to point it up or down. After it has written a
+// frame's pose, and before it works out where that puts everything, the player's back and arms are
+// bent by the angle he aims at; the gun, its light and its muzzle hang from his hand and go along.
+//
+// A joint is 0xA0 bytes: +0x00 its matrix within its parent, +0x40 the same in the world, +0x80 its
+// parent, first child and next sibling, +0x8C bit 2 when it has to be worked out again. All three
+// children start with one for the whole, the hips and four for the back; the last carries neck and arms.
+// The gun is the first thing under the right hand that is not one of his joints.
+static uint32_t g_posing, g_gun_joint;
+static float g_bend;            // how much of it is done: the gun may be down, or on its way
+struct M3 { V3 x, y, z; };
+static V3 operator*(V3 v, const M3& m) { return m.x * v.x + m.y * v.y + m.z * v.z; }
+static M3 operator*(const M3& a, const M3& b) { return {a.x * b, a.y * b, a.z * b}; }
+static M3 across(const M3& m) { return {{m.x.x, m.y.x, m.z.x}, {m.x.y, m.y.y, m.z.y}, {m.x.z, m.y.z, m.z.z}}; }
+static M3 loadm(uint32_t a) { return {load3(a), load3(a + 0x10), load3(a + 0x20)}; }
+struct Placed { M3 turn; V3 at; };
+// Where a joint is, to the player: x to his left, y up, z ahead.
+static Placed placed(uint32_t joint) {
+    Placed p{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {0, 0, 0}};
+    for (int i = 0; i < 24 && joint && joint != g_hero_matrix; i++, joint = LD32(joint + 0x80)) {
+        const M3 m = loadm(joint);
+        p.at = p.at * m + load3(joint + 0x30);
+        p.turn = p.turn * M3{unit(m.x), unit(m.y), unit(m.z)};
+    }
+    return p;
+}
+static uint32_t under(uint32_t joint, uint32_t first, uint32_t end) {   // what is held there
+    for (uint32_t c = LD32(joint + 0x84), i = 0; c && i < 16; c = LD32(c + 0x88), i++) {
+        if (c < first || c >= end) return c;
+        if (const uint32_t g = under(c, first, end)) return g;
+    }
+    return 0;
+}
+static int depth(uint32_t joint, uint32_t first, uint32_t end) {
+    int n = 0;
+    for (uint32_t c = LD32(joint + 0x84), i = 0; c && i < 24; c = LD32(c + 0x88), i++)
+        if (c >= first && c < end) n = std::max(n, depth(c, first, end));
+    return n + 1;
+}
+// A joint the animation leaves alone still has what was done to it a frame ago.
+struct Bent { uint32_t joint; uint32_t was[16], is[16]; };
+static Bent g_bent[5];
+static void unbend() {
+    for (Bent& b : g_bent) {
+        if (!b.joint) continue;
+        bool same = true;
+        for (int i = 0; i < 16; i++) same = same && LD32(b.joint + 4 * i) == b.is[i];
+        if (same) for (int i = 0; i < 16; i++) ST32(b.joint + 4 * i, b.was[i]);
+        b.joint = 0;
+    }
+}
+// Turns a joint by an angle upwards, about itself or about another place.
+static void bend(CPU* c, Bent& b, uint32_t joint, float up, const V3* about = nullptr) {
+    b.joint = joint;
+    for (int i = 0; i < 16; i++) b.was[i] = LD32(joint + 4 * i);
+    const Placed p = placed(LD32(joint + 0x80));
+    const M3 turn{{1, 0, 0}, {0, cosf(up), -sinf(up)}, {0, sinf(up), cosf(up)}}, k = p.turn * turn * across(p.turn), m = loadm(joint);
+    if (about) {
+        const V3 off = placed(joint).at - *about;
+        store3(joint + 0x30, load3(joint + 0x30) + (off * turn - off) * across(p.turn));
+    }
+    store3(joint, m.x * k);
+    store3(joint + 0x10, m.y * k);
+    store3(joint + 0x20, m.z * k);
+    for (int i = 0; i < 16; i++) b.is[i] = LD32(joint + 4 * i);
+    if (!(LD32(joint + 0x8C) & 2)) {
+        c->r[3] = joint;
+        call_indirect(c, 0x800CA664);
+    }
+}
+extern "C" void mh_pose_begin(CPU* c, uint32_t anims) {
+    g_posing = g_hero_matrix && LD32(LD32(anims + 0x30) + 0x40) == g_hero_matrix ? anims : 0;
+    if (g_posing) unbend();
+}
+extern "C" void mh_pose_end(CPU* c) {
+    if (!g_posing) return;
+    const uint32_t anims = g_posing, joints = LD32(anims + 0xF8), n = LD32(LD32(anims + 0x6C) + 0x30) >> 16;
+    g_posing = 0;
+    if (n < 30 || n > 100) return;
+    const uint32_t end = joints + n * 0xA0;
+    uint32_t back[6];
+    for (int i = 0; i < 6; i++) {
+        back[i] = joints + i * 0xA0;
+        if (LD32(back[i] + 0x80) != (i ? back[i - 1] : g_hero_matrix)) return;
+    }
+    uint32_t right = 0, left = 0;
+    for (uint32_t a = LD32(back[5] + 0x84), i = 0; a && i < 16; a = LD32(a + 0x88), i++)
+        if (a >= joints && a < end && a != back[5] + 0xA0 && depth(a, joints, end) >= 5) {
+            const uint32_t held = under(a, joints, end);
+            if (held && !right) { right = LD32(a + 0x84); g_gun_joint = held; } else left = LD32(a + 0x84);
+        }
+    const bool his = gx::g_frames_submitted.load() - g_turn_frame <= 3 && in_hand(g_hero) && !g_menu;
+    float want = 0;
+    if (his && free_aim() && !locked_on() && right && left) {
+        const float ahead = placed(g_gun_joint).turn.z.z;
+        want = std::clamp((ahead - 0.75f) / 0.2f, 0.0f, 1.0f);
+        if (LD32(LD32(g_hero + 0xC) + 0x518) & 0x20) want = 1;   // the slingshot, or what the others have
+    }
+    g_bend = his ? g_bend + (want - g_bend) * 0.25f : 0;
+    const float up = -g_tilt * 0.0174533f * g_bend;
+    if (!right || !left || fabsf(up) < 0.002f) return;
+    for (int i = 0; i < 3; i++) bend(c, g_bent[i], back[3 + i], up * 0.2f);
+    const V3 shoulder = placed(right).at;
+    bend(c, g_bent[3], right, up * 0.4f);
+    bend(c, g_bent[4], left, up * 0.4f, &shoulder);   // so that both hands stay on it
+}
+
 // ---- Level select ----
 // The game starts anywhere by a "loading point": a name (a hash) whose script unloads what is
 // there, loads the rooms and characters it lists, and puts the player at the door. Replaying a
