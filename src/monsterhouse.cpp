@@ -215,10 +215,23 @@ static V3 load3(uint32_t a) { return {(float)LDF32(a), (float)LDF32(a + 4), (flo
 static void store3(uint32_t a, V3 v) { STF32(a, v.x); STF32(a + 4, v.y); STF32(a + 8, v.z); }
 
 static uint32_t g_hero, g_hero_matrix;         // the player's module and his matrix, by the last turn
+static uint32_t g_hero_was[2];                  // what his module had at +8 and +0xC then
 static float g_tilt;                           // the camera's, in degrees downwards
 static V3 g_target;                            // the point under the crosshair
 static uint32_t g_target_frame;                // and when that was worked out
 static float g_walking;                        // while his walk is being worked out: its speed
+
+// The game puts one child away and brings in another with nobody the player in between, and what
+// was his memory is soon something else's. He is forgotten as soon as his module is not itself.
+static uint32_t g_wanted;       // the animation the game last asked for (below)
+static uint32_t g_side;         // the one played instead, or 0
+static void forget_hero() {
+    g_hero = g_hero_matrix = 0;
+    g_wanted = g_side = 0;
+}
+static void check_hero() {
+    if (g_hero && (LD32(g_hero + 8) != g_hero_was[0] || LD32(g_hero + 0xC) != g_hero_was[1])) forget_hero();
+}
 
 // Locking on, if there is somebody to lock on to. Asked for by the X button, from one place in
 // the same code, and by itself whenever he fires; that is kept from happening while the
@@ -262,6 +275,7 @@ static bool aim_line(Aim& a) {
 // matrix is at +0x8C, for row vectors, its first axis to the left of the picture.
 static void aim_mark(uint32_t cam) {
     Aim a;
+    check_hero();
     if (!free_aim() || g_menu || !in_hand(g_hero) || locked_on() || gx::g_frames_submitted.load() - g_turn_frame > 3 || !aim_line(a)) return;
     const uint32_t m = cam + 0x8C;
     const V3 r0 = load3(m), r1 = load3(m + 0x10), r2 = load3(m + 0x20), r3 = load3(m + 0x30);
@@ -352,8 +366,6 @@ static void swing_velocity(CPU* c) {
 // game wants of him and he goes more to a side than ahead or back. Each is a single step, and
 // the next is with the other foot.
 static uint32_t g_play;         // the function that plays one
-static uint32_t g_wanted;       // the one the game last asked for
-static uint32_t g_side;         // the one played instead, or 0
 static bool g_stepped;          // it is over
 // Ahead, back, and turning to either side as he goes.
 static bool is_walk(uint32_t name) { return name == 0x8D917A55 || name == 0x98164053 || name == 0x941734A2 || name == 0xC8A3E21D; }
@@ -412,6 +424,8 @@ static void run_turn(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t)) {
     call_indirect(c, LD32(obj + 0x1B8));
     g_hero_matrix = c->r[3];
     g_hero = self;
+    g_hero_was[0] = obj;
+    g_hero_was[1] = st;
     // The game takes no notice of the button until the slingshot is down again; the frontend
     // keeps a press made meanwhile. The flag that says so also drops out for a moment midway.
     static int down = 0;
@@ -538,6 +552,7 @@ static void bend(CPU* c, Bent& b, uint32_t joint, float up, const V3* about = nu
     }
 }
 extern "C" void mh_pose_begin(CPU* c, uint32_t anims) {
+    check_hero();
     g_posing = g_hero_matrix && LD32(LD32(anims + 0x30) + 0x40) == g_hero_matrix ? anims : 0;
     if (g_posing) unbend();
 }
@@ -658,6 +673,7 @@ static void card_wait(uint32_t addr) {
 }
 static bool mh_logic_enter(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t)) {
     const uint32_t first = LD32(addr);
+    check_hero();
     if (first == kTurn[0].word && !g_turning && is_code(addr, kTurn)) { g_turn_frame = gx::g_frames_submitted.load(); run_turn(c, addr, run); return true; }
     if (first == kTilt[0].word && is_code(addr, kTilt)) { run_tilt(c, addr, run); return true; }
     if (first == kFire[0].word && is_code(addr, kFire)) { run_fire(c, addr, run, false); return true; }
@@ -692,8 +708,7 @@ static bool mh_logic_enter(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t)) {
         g_go_to = addr;
         g_last_point = c->r[3];
         g_point_frame = gx::g_frames_submitted.load();
-        g_hero = g_hero_matrix = 0;
-        g_wanted = g_side = 0;
+        forget_hero();
         return false;
     }
     if (first == kLoadTick[0].word && g_go_to && g_warp >= 0 && can_leave() && is_code(addr, kLoadTick)) {

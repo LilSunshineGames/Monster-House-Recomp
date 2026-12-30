@@ -34,4 +34,4 @@ gcn_add_game(
   SYMBOLS ${CMAKE_SOURCE_DIR}/analysis/symbols.txt
   TABLES ${CMAKE_SOURCE_DIR}/recomp
   FPS 60
-  SOURCES ${CMAKE_SOURCE_DIR}/src/monsterhouse.cpp ${CMAKE_SOURCE_DIR}/src/prompts.cpp ${CMAKE_SOURCE_DIR}/src/controllers.cpp)
+  SOURCES ${CMAKE_SOURCE_DIR}/src/monsterhouse.cpp ${CMAKE_SOURCE_DIR}/src/prompts.cpp ${CMAKE_SOURCE_DIR}/src/texts.cpp ${CMAKE_SOURCE_DIR}/src/controllers.cpp)

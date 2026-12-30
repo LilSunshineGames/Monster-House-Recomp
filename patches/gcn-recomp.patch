@@ -1685,6 +1685,26 @@ index 80a7a17..2d7c91f 100644
      cc.clear = (v >> 11) & 1;
      cc.clear_color = (bp[0x41] >> 3) & 1;
      cc.clear_alpha = (bp[0x41] >> 4) & 1;
+diff --git a/runtime/hw/di.cpp b/runtime/hw/di.cpp
+index a8a215c..ffed67e 100644
+--- a/runtime/hw/di.cpp
++++ b/runtime/hw/di.cpp
+@@ -3,6 +3,7 @@
+ #include "../platform.h"
+ 
+ static PlatFile* g_iso;
++void (*g_disc_patch)(uint64_t offset, uint8_t* data, uint32_t len);
+ static uint32_t g_disr, g_dicvr, g_cmd[3], g_dimar, g_dilen, g_dicr, g_diimm, g_dicfg;
+ static bool g_busy;
+ 
+@@ -75,6 +76,7 @@ static void di_execute() {
+         debug_guest_check("before DVD read");
+         if (fit && !iso_read(offset, phys_ptr(g_dimar), fit))
+             LOG(LOG_DVD, "read past end of image");
++        if (fit && g_disc_patch) g_disc_patch(offset, phys_ptr(g_dimar), fit);
+         debug_guard_dma("DVD read", g_dimar, len);
+         debug_guest_check("after DVD read");
+         g_dimar += len;
 diff --git a/runtime/hw/dsp.cpp b/runtime/hw/dsp.cpp
 index e71abdf..2308756 100644
 --- a/runtime/hw/dsp.cpp
@@ -3893,7 +3913,7 @@ index 05bcddb..788d03f 100644
  bool plat_replace_file(const char* from, const char* to);
  // First entry in `dir` whose name ends with `suffix` (case-insensitive), or "".
 diff --git a/runtime/runtime.h b/runtime/runtime.h
-index 67e6472..d7e0992 100644
+index 67e6472..3a8db18 100644
 --- a/runtime/runtime.h
 +++ b/runtime/runtime.h
 @@ -72,6 +72,11 @@ void timing_init();
@@ -3908,6 +3928,12 @@ index 67e6472..d7e0992 100644
  // How fast the emulated CPU is, as a multiple of the console's (GCN_CPU_SCALE): on the
  // virtual clock a frame's work is charged 1/N of the time. 1 by default; 2 at most.
  void clock_set_cpu_scale(double n);
+@@ -179,3 +184,5 @@ uint32_t efb_peek(uint32_t addr); void efb_poke(uint32_t addr, uint32_t v);
+ 
+ // iso reading
+ bool iso_read(uint64_t offset, void* dst, uint32_t len);
++// Called with what the game has just read from the disc, for a project that changes some of it.
++extern void (*g_disc_patch)(uint64_t offset, uint8_t* data, uint32_t len);
 diff --git a/runtime/settings.cpp b/runtime/settings.cpp
 new file mode 100644
 index 0000000..1d25d5f
