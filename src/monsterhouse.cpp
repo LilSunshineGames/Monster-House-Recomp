@@ -539,11 +539,21 @@ static const char* place_here() {
 static const bool g_places_set = (menu_set_places({kPlaceCount, [](int i) { return kPlaces[i].name; }, [](int i) { return kPlaces[i].point == 0; },
                                                    [] { return g_go_to.load() != 0; }, [](int i) { g_warp = i; }, place_here, [] { return g_warp.load() >= 0; }}), true);
 
+// "Accessing Memory Card" and "Loading game settings" stay up for four seconds, though the card has
+// been read long before. The game's other notices of the kind take 0.4, and so do these now.
+static const Sig kCardWait[] = {
+    {0x00, 0x9421FFE8}, {0x34, 0x4CC63182}, {0x3C, 0x38800096}, {0x44, 0x38A00003}, {0x54, 0xC0290000}, {0x74, 0x38000001},
+};
+static void card_wait(uint32_t addr) {
+    const uint32_t at = (LD32(addr + 0x4C) << 16) + (uint32_t)(int32_t)(int16_t)LD32(addr + 0x50);
+    if (LD32(at) == 0x40800000) ST32(at, 0x3ECCCCCD);
+}
 static bool mh_logic_enter(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t)) {
     const uint32_t first = LD32(addr);
     if (first == kTurn[0].word && !g_turning && is_code(addr, kTurn)) { g_turn_frame = gx::g_frames_submitted.load(); run_turn(c, addr, run); return true; }
     if (first == kTilt[0].word && is_code(addr, kTilt)) { run_tilt(c, addr, run); return true; }
     if (first == kFire[0].word && is_code(addr, kFire)) { run_fire(c, addr, run, false); return true; }
+    if (first == kCardWait[0].word && is_code(addr, kCardWait)) card_wait(addr);
     if (first == kSling[0].word && is_code(addr, kSling)) { run_fire(c, addr, run, true); return true; }
     if (first == kBalloon[0].word && is_code(addr, kBalloon)) { run_fire(c, addr, run, true, true); return true; }
     if (first == kLockOn[0].word && is_code(addr, kLockOn)) return (c->lr - addr != kLockAsked || lock_by_weapon(c)) && !locks_by_itself();
