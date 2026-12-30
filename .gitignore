@@ -1,0 +1,14 @@
+# The game, and everything made from it. None of this may be published.
+rom/
+build*/
+dist/
+play/
+*.iso
+*.ciso
+*.gcm
+*.rvz
+*.dol
+*.raw
+*.exe
+saves/
+settings.txt

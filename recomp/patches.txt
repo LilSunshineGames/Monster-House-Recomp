@@ -1,0 +1,31 @@
+# addr  C statement replacing the original instruction at addr (one per line)
+#
+# Widescreen (src/monsterhouse.cpp). HGCamera::Begin's perspective and orthographic branches:
+80107958 { void mh_wide_begin(CPU*, int, uint32_t, uint32_t); mh_wide_begin(c, 4, c->r[30] + 0xE4u, c->r[30]); }
+80107960 { void mh_tall(CPU*, int, uint32_t, uint32_t); mh_tall(c, 1, c->r[30] + 0xE8u, c->r[30]); }
+801079F0 { void mh_wide_begin(CPU*, int, uint32_t, uint32_t); mh_wide_begin(c, 4, c->r[30] + 0xE4u, c->r[30]); }
+# The two frustums an EFCamera culls with:
+8005603C { void mh_wide(CPU*, int, uint32_t, uint32_t); mh_wide(c, 1, c->r[1] + 0x18u, c->r[31] + 0x60u); }
+800527D0 { void mh_wide(CPU*, int, uint32_t, uint32_t); mh_wide(c, 1, c->r[1] + 0x1Cu, c->r[31] + 0x60u); }
+# A full-screen effect drawn as a quad the size of the view:
+8010526C { void mh_wide(CPU*, int, uint32_t, uint32_t); mh_wide(c, 3, c->r[1] + 0x10u, c->r[31]); }
+#
+# Intro skip: the movie player has just opened the movie named at r27; the frame count its
+# update compares with the current frame.
+800CF6D4 { void mh_movie_opened(uint32_t); mh_movie_opened(c->r[27]); } ST32(c->r[30] + 0x1Cu, c->r[3]);
+800CF454 { uint32_t mh_movie_frames(uint32_t); c->r[0] = mh_movie_frames(LD32(c->r[3] + 8u)); }
+# DVDConvertPathToEntrynum's entry: the path is at r3.
+80144144 { void mh_file_opened(uint32_t); mh_file_opened(c->r[3]); } c->r[0] = c->lr;
+#
+# Mouse aim: the angle of the matrix rotation the player's turning makes (mh_logic_enter).
+80093988 { void mh_rotate(CPU*); mh_rotate(c); } c->r[0] = c->lr;
+#
+# Field of view. The camera's half width and height are read scaled everywhere, once the game
+# has set them by the function it plays with, and as they are where cutscenes set them:
+80102FF0 { void mh_view_set(CPU*); mh_view_set(c); } STF32(c->r[3] + 0xE4u, c->f[1].d);
+80102FDC { void mh_view(CPU*, int, uint32_t, uint32_t); mh_view(c, 1, c->r[3] + 0xE4u, c->r[3]); }
+80102FE0 { void mh_view(CPU*, int, uint32_t, uint32_t); mh_view(c, 0, c->r[3] + 0xE8u, c->r[3]); }
+801070A8 { void mh_view(CPU*, int, uint32_t, uint32_t); mh_view(c, 4, c->r[30] + 0xE4u, c->r[30]); }
+801070B0 { void mh_view(CPU*, int, uint32_t, uint32_t); mh_view(c, 1, c->r[30] + 0xE8u, c->r[30]); }
+# The first frustum is only made again when the game changes the camera:
+80055FE8 { uint32_t mh_view_changed(uint32_t); c->r[0] = LD32(c->r[3] + 0x384u) | mh_view_changed(c->r[3]); }
