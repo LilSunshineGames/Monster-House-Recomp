@@ -5,6 +5,7 @@
 #include "mouse_look.h"
 #include "menu_game.h"
 #include "hw/memcard.h"
+#include <algorithm>
 #include <atomic>
 #include "gx/render.h"
 #include "gx/render_gl.h"
@@ -76,7 +77,7 @@ extern "C" void mh_wide(CPU* c, int fr, uint32_t ea, uint32_t cam) {
 static void aim_mark(uint32_t cam);
 extern "C" void mh_wide_begin(CPU* c, int fr, uint32_t ea, uint32_t cam) {
     if (on_screen(cam)) aim_mark(cam);
-    gx::set_draw_tag(on_screen(cam) && g_wide != 1.0f ? 1 : 0);
+    gx::set_draw_tag(!on_screen(cam) ? 0 : g_wide != 1.0f ? 1 : 2);   // 2: the scene, not widened
     mh_wide(c, fr, ea, cam);
     c->ps1[fr] = c->f[fr].d = (double)(float)(c->f[fr].d * zoom_for(cam));
     if (on_screen(cam) && g_menu && g_wide != 1.0f) c->ps1[fr] = c->f[fr].d = (double)(float)(c->f[fr].d / kMenuZoom);
@@ -215,8 +216,8 @@ static void store3(uint32_t a, V3 v) { STF32(a, v.x); STF32(a + 4, v.y); STF32(a
 
 static uint32_t g_hero, g_hero_matrix;         // the player's module and his matrix, by the last turn
 static float g_tilt;                           // the camera's, in degrees downwards
-static V3 g_muzzle{0.2f, 1.0f, 0.4f};          // from his feet: to the right, up, ahead; by the last shot
-static float g_reach = 10;                     // how far off what is under the crosshair is
+static V3 g_target;                            // the point under the crosshair
+static uint32_t g_target_frame;                // and when that was worked out
 static float g_walking;                        // while his walk is being worked out: its speed
 
 // Locking on, if there is somebody to lock on to. Asked for by the X button, from one place in
@@ -238,6 +239,8 @@ static bool locked_on() {
     return LD32(st + 0x30C) != 0 && (LD32(st + 0x4DC) & 0x20) != 0;
 }
 
+// Where he points: from about where a raised gun is, along his front, raised or lowered by the
+// camera's tilt.
 struct Aim { V3 from, along; };
 static bool aim_line(Aim& a) {
     if (!g_hero_matrix) return false;
@@ -245,50 +248,52 @@ static bool aim_line(Aim& a) {
     front.y = 0;
     front = unit(front);
     const V3 right{-front.z, 0, front.x};
-    a.from = load3(g_hero_matrix + 0x30) + right * g_muzzle.x + V3{0, g_muzzle.y, 0} + front * g_muzzle.z;
+    a.from = load3(g_hero_matrix + 0x30) + right * 0.2f + V3{0, 0.8f, 0} + front * 0.4f;
     const float up = -g_tilt * 0.0174533f;
     a.along = front * cosf(up) + V3{0, sinf(up), 0};
     return true;
 }
 
-// The camera is about to draw: where on its picture the crosshair goes. Its view matrix is at
-// +0x8C, for row vectors, its first axis to the left of the picture.
+// The camera is about to draw: where on its picture the crosshair goes, which is where he points
+// ten metres off, whatever is there; and what is there, which is what a shot is sent to. Its view
+// matrix is at +0x8C, for row vectors, its first axis to the left of the picture.
 static void aim_mark(uint32_t cam) {
     Aim a;
     if (!free_aim() || g_menu || !in_hand(g_hero) || locked_on() || gx::g_frames_submitted.load() - g_turn_frame > 3 || !aim_line(a)) return;
     const uint32_t m = cam + 0x8C;
     const V3 r0 = load3(m), r1 = load3(m + 0x10), r2 = load3(m + 0x20), r3 = load3(m + 0x30);
     auto view = [&](V3 p) { return r0 * p.x + r1 * p.y + r2 * p.z + r3; };
-    const float zfrom = view(a.from).z, zalong = view(a.from + a.along).z - zfrom;
-    const float n = (float)LDF32(cam + 0xEC), f = (float)LDF32(cam + 0xF0), d = gx::render_probe();
-    if (d >= 0 && zalong > 0.05f) {
-        const float z = n * f / (f - d * (f - n)), reach = (z - zfrom) / zalong;
-        if (reach > 0.8f) g_reach += ((reach > 60 ? 60 : reach) - g_reach) * 0.4f;
-    }
-    const V3 p = view(a.from + a.along * g_reach);
+    const V3 p = view(a.from + a.along * 10);
     if (p.z < 0.2f) return;
     const float zoom = zoom_for(cam);
-    const float u = 0.5f - 0.5f * p.x / (p.z * (float)LDF32(cam + 0xE4) * wide_for(cam) * zoom), v = 0.5f - 0.5f * p.y / (p.z * (float)LDF32(cam + 0xE8) * zoom);
+    const float u = 0.5f - 0.5f * p.x / (p.z * (float)LDF32(cam + 0xE4) * wide_for(cam) * zoom), v = (0.5f - 0.5f * p.y / (p.z * (float)LDF32(cam + 0xE8) * zoom)) * gx::render_picture_lines() / 480;   // the scene is as tall as the lines shown
     gx::render_set_probe(u, v);
+    // How deep the picture is there: the middle one of the last few, since a shot on its way
+    // crosses it.
+    static float last[9];
+    static int at = 0;
+    const float n = (float)LDF32(cam + 0xEC), f = (float)LDF32(cam + 0xF0), d = gx::render_probe();
+    const float start = view(a.from).z, seen = d >= 0 ? n * f / (f - d * (f - n)) : 0;
+    // Not something between the camera and him.
+    if (seen > start + 0.5f) last[at++ % 9] = std::min(seen, 60.0f);
+    float sorted[9];
+    std::copy(last, last + 9, sorted);
+    std::nth_element(sorted, sorted + 4, sorted + 9);
+    const V3 there = p * ((sorted[4] > start ? sorted[4] : p.z) / p.z) - r3;
+    g_target = {dot(r0, there), dot(r1, there), dot(r2, there)};
+    g_target_frame = gx::g_frames_submitted.load();
     if (u > 0.005f && u < 0.995f && v > 0.005f && v < 0.93f) free_aim_mark(u, v);
 }
 
 static void run_fire(CPU* c, uint32_t addr, void (*run)(CPU*, uint32_t)) {
     const uint32_t st = LD32(c->r[3] + 0xC), m = st + 0x1C0;
-    Aim a;
     const V3 muzzle = load3(m + 0x30);
-    bool valid = free_aim() && !locked_on() && aim_line(a);
+    bool valid = free_aim() && !locked_on() && g_hero_matrix && gx::g_frames_submitted.load() - g_target_frame < 10;
     V3 to{0, 0, 1};
     if (valid) {
         const V3 off = muzzle - load3(g_hero_matrix + 0x30);
         valid = dot(off, off) < 9;   // somebody else's gun is not aimed
-        if (valid) {
-            V3 front = load3(g_hero_matrix + 0x20);
-            front.y = 0;
-            front = unit(front);
-            g_muzzle = {dot(off, V3{-front.z, 0, front.x}), off.y, dot(off, front)};
-            to = unit(a.from + a.along * g_reach - muzzle);
-        }
+        if (valid) to = unit(g_target - muzzle);
     }
     input_pose("aim", &valid, &to.x, 3);
     if (!valid) { run(c, addr); return; }

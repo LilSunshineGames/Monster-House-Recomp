@@ -1150,7 +1150,7 @@ index 1544926..dab99f3 100644
  // Called on the guest thread at the end of every submitted frame, with the count above: the
  // game's own per-frame work on its state, which is consistent there -- the guest is between
 diff --git a/runtime/gx/render_gl.cpp b/runtime/gx/render_gl.cpp
-index 1d4a413..ecc69ee 100644
+index 1d4a413..8e00748 100644
 --- a/runtime/gx/render_gl.cpp
 +++ b/runtime/gx/render_gl.cpp
 @@ -2,13 +2,17 @@
@@ -1335,7 +1335,7 @@ index 1d4a413..ecc69ee 100644
      glUseProgram(g_blit_prog);
      glActiveTexture(GL_TEXTURE0);
      glBindTexture(GL_TEXTURE_2D, src_tex);
-@@ -2858,7 +2939,60 @@ static Xfb* xfb_write(const EfbCopyCmd& c) {
+@@ -2858,7 +2939,59 @@ static Xfb* xfb_write(const EfbCopyCmd& c) {
      return &x;
  }
  
@@ -1384,7 +1384,6 @@ index 1d4a413..ecc69ee 100644
 +uint32_t render_picture_lines() { return g_shown_lines; }
 +
 +static void present(const EfbCopyCmd& copy) {
-+    probe();
 +    // A game may copy more lines than the VI scans out, with whatever the EFB held in the
 +    // rest: only the lines the VI shows are the picture. NTSC only, where a full frame is 480.
 +    EfbCopyCmd c = copy;
@@ -1397,7 +1396,7 @@ index 1d4a413..ecc69ee 100644
      // A copy that is part of a frame: into the XFB, and nothing to show unless it was the
      // last part.
      Xfb* xfb = nullptr;
-@@ -2895,6 +3029,7 @@ static void present(const EfbCopyCmd& c) {
+@@ -2895,6 +3028,7 @@ static void present(const EfbCopyCmd& c) {
  
  void render_set_output_fbo(unsigned fbo) { g_output_fbo = (GLuint)fbo; }
  uint32_t present_count() { return g_present_count; }
@@ -1405,7 +1404,34 @@ index 1d4a413..ecc69ee 100644
  
  
  // Executes a batch. Returns true if it contained a Present.
-@@ -4570,7 +4705,179 @@ static void panel_hide(const Batch& b) {
+@@ -4183,7 +4317,18 @@ static void upload_textures(const Batch& b) {
+ // happens, which is how the stereo path obtains the textures its eye passes sample.
+ // `again` draws a batch this function has just drawn: the textures and vertices are
+ // already up, and it is the same frame to the texture cache.
++// The last draw of the scene the game's patches tag: after it the depth is the scene's still,
++// and with the status display over it, or a picture across the whole screen, no more.
++static const Cmd* scene_last(const Batch& b) {
++    for (size_t i = b.cmds.size(); i-- > 0;) {
++        const Cmd& c = b.cmds[i];
++        if (c.type == CmdType::Draw && b.states[c.state].tag && (int)b.states[c.state].proj[6] == 0) return &c;
++    }
++    return nullptr;
++}
++
+ static bool execute_batch(Batch& b, bool do_present, const std::vector<uint8_t>* leave_out, bool again) {
++    const Cmd* scene_end = again ? nullptr : scene_last(b);
+     const auto t_start = std::chrono::steady_clock::now();
+     double ms_tex = 0.0, ms_vbo = 0.0, ms_copy = 0.0;
+     if (!again) {
+@@ -4482,6 +4627,7 @@ static bool execute_batch(Batch& b, bool do_present, const std::vector<uint8_t>*
+                 glUniform4fv(g_applied.pr->u_zplane, 1, g_zplane);
+             }
+             draw_cmd(b, c);
++            if (&c == scene_end) probe();
+             // GCN_PIXEL=x,y[;x,y...] (EFB pixels) with GCN_DRAWLOG=<frame>: after every draw
+             // of that frame, each listed pixel is read back and printed when it changed,
+             // with the draw's index in the draw log. Which draws touch a pixel, and what
+@@ -4570,7 +4716,179 @@ static void panel_hide(const Batch& b) {
      }
  }
  
